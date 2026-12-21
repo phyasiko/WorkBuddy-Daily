@@ -177,5 +177,18 @@ jobs:
             echo "运行状态无变化"
           else
             git commit -m "chore: 更新加密运行状态 [skip ci]"
-            git push
+            PUSHED=0
+            for i in 1 2 3; do
+              if git push; then
+                PUSHED=1
+                break
+              fi
+              echo "push 失败，第 $i 次重试前先同步远端..."
+              git pull --rebase --autostash origin main || true
+              sleep 3
+            done
+            if [ "$PUSHED" != "1" ]; then
+              echo "::error::状态回写推送失败"
+              exit 1
+            fi
           fi
