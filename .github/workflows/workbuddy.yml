@@ -61,23 +61,38 @@ jobs:
       # 公开仓库不保存任何明文凭据：
       # 令牌池在仓库中只以 AES 加密文件 wb_refresh_tokens.json.enc 存在，
       # 解密密钥仅保存在 Actions Secret（WORKBUDDY_STORE_KEY）。
+      # 解密失败（换了 STORE_KEY、别人 fork 后用自己的 key、文件损坏）不中断，
+      # 忽略旧密文，由脚本从 Refresh Token Secret 自动重建令牌池，再用当前 key 重新加密回写。
       - name: Decrypt token store
         env:
           WORKBUDDY_STORE_KEY: ${{ secrets.WORKBUDDY_STORE_KEY }}
         run: |
+          rm -f wb_refresh_tokens.json wb_refresh_tokens.json.tmp
           if [ ! -f wb_refresh_tokens.json.enc ]; then
-            echo "未发现加密令牌池，稍后将由 WORKBUDDY_REFRESH_TOKEN 初始化"
+            echo "未发现加密令牌池，稍后将从 Refresh Token Secret 初始化"
             exit 0
           fi
-          if [ -z "$WORKBUDDY_STORE_KEY" ]; then
-            echo "::error::缺少 Secret WORKBUDDY_STORE_KEY，无法解密 wb_refresh_tokens.json.enc"
-            exit 1
+          DECRYPTED=0
+          if [ -n "$WORKBUDDY_STORE_KEY" ]; then
+            if openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+                 -in wb_refresh_tokens.json.enc -out wb_refresh_tokens.json.tmp \
+                 -pass env:WORKBUDDY_STORE_KEY 2>/dev/null \
+               && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); isinstance(d,dict) or sys.exit(1)' wb_refresh_tokens.json.tmp 2>/dev/null; then
+              mv wb_refresh_tokens.json.tmp wb_refresh_tokens.json
+              chmod 600 wb_refresh_tokens.json
+              DECRYPTED=1
+            fi
           fi
-          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
-            -in wb_refresh_tokens.json.enc -out wb_refresh_tokens.json \
-            -pass env:WORKBUDDY_STORE_KEY
-          chmod 600 wb_refresh_tokens.json
-          echo "🔓 已解密令牌池"
+          if [ "$DECRYPTED" = "1" ]; then
+            echo "🔓 已解密令牌池"
+          else
+            rm -f wb_refresh_tokens.json wb_refresh_tokens.json.tmp
+            if [ -z "$WORKBUDDY_STORE_KEY" ]; then
+              echo "::warning::未设置 WORKBUDDY_STORE_KEY，跳过旧令牌池，将由 Refresh Token Secret 自动重建"
+            else
+              echo "::warning::令牌池解密失败（STORE_KEY 不匹配或文件损坏），跳过旧令牌池，将由 Refresh Token Secret 自动重建"
+            fi
+          fi
 
       - name: Detect account config
         id: config
