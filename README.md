@@ -1,0 +1,115 @@
+# 🌱 WorkBuddy Daily
+
+WorkBuddy 每日签到与成长中心自动领取脚本（个人维护版），配合 GitHub Actions 定时运行。
+
+> 最近核对：**2026-12-21**。官方在 2026-12 已大幅下调成长计划任务，旧版 45 项自动化描述已失效，本仓库已按实际状态清理。
+
+## 当前实际可用的功能
+
+| 类别 | 内容 | 状态 |
+| :--- | :--- | :--- |
+| **每日签到** | Buddy 加油站每日 100 积分（连签奖励照常） | ✅ 活动进行中（2026-09-30 ~ 2026-12-31） |
+| **成长中心任务** | 领取一只 Buddy、体验「发现应用」、关注公众号/视频号 | ✅ 服务端当前只下发 3 项（2 项已完成，关注需人工） |
+| **互动玩法** | 抽奖、盲盒、Buddy 信息、派猫猫旅行、连登兑换、补签卡、礼包补偿、徽章 | ✅ 接口在线（8 项） |
+| **活动体检** | 只读盘点成长任务 + 每日签到状态，详情写入推送 | ✅ 默认开启 |
+| **自动领奖** | 按进度扫描已达标任务并补领 | ✅ |
+| **多渠道推送** | PushPlus / Bark / WxPusher / Server酱 / 企业微信 / 钉钉 / 青龙 | ✅ |
+
+### 已核对并移除的失效活动
+
+| 活动/任务 | 移除原因 |
+| :--- | :--- |
+| 星巴克协作 `campaign_starbucks_2026` | 活动 2026-11-16 23:59 结束，入口 banner 返回 `activity is offline` |
+| 记者节福利 `campaign_reporter_2026` | 活动 2026-11-30 结束，入口 banner 已下线 |
+| 旧版 23 项云端成长任务（专家、模板、自动化、资料库、和平精英等） | 2026-12 起服务端不再下发；成长计划任务页只剩 3 项 |
+| 小程序链式任务 `Sequential_Tasks_1~7` | 已不再下发，接口查无任务 |
+| 桌面换血任务（`RichMeow_Chat`、`skill_1`） | 已不再下发 |
+
+> 核对依据：真实账号接口返回（成长任务仅 3 项、banner 离线）、腾讯云社区 2026-12-12 实测文章《WorkBuddy 成长计划 12 月实测：任务只剩 3 条》、官方活动公告（星巴克 11-12~11-16、记者节 11-08~11-30）。
+
+## 快速开始
+
+### GitHub Actions（当前使用方式）
+
+仓库为**公开仓库**，所有敏感数据只保存在 Actions Secrets 中，仓库文件里不含手机号、令牌等个人信息：
+- `WORKBUDDY_REFRESH_TOKEN`（必填，格式 `手机号:AT:RT` 或令牌 JSON）
+- `WORKBUDDY_STORE_KEY`（必填，令牌池加密密钥；用 `openssl rand -hex 32` 生成，创建后不要更改）
+- `BARK_URL`（可选，iOS Bark 推送）
+- 其它可选推送渠道：`PUSHPLUS_TOKEN` / `WXPUSHER_APP_TOKEN`+`WXPUSHER_UID` / `SERVERCHAN_SENDKEY` / `WECOM_WEBHOOK` / `DINGTALK_WEBHOOK`+`DINGTALK_SECRET`
+- `WORKBUDDY_NOTIFY`（可选，`always` 默认 / `fail` 仅异常时推 / `0` 关闭）
+
+令牌池在仓库中只以 AES-256 加密文件 `wb_refresh_tokens.json.enc` 存在：运行前用 `WORKBUDDY_STORE_KEY` 解密，运行后重新加密并提交；明文 `wb_refresh_tokens.json` 已被 `.gitignore` 忽略，不会被提交。`workbuddy_benefit_state.json` 只走 Actions 缓存，不落仓库。
+
+Actions 页面 → **Run workflow**：
+- `audit_only = false`：正常执行（签到 → 成长任务 → 互动玩法 → 领奖 → 推送），约 30~60 秒
+- `audit_only = true`：只做活动体检，不执行任务、不发埋点
+
+### 定时触发
+
+7 个错峰 cron（北京时间 07:17 / 09:43 / 12:17 / 14:43 / 17:17 / 19:43 / 23:37），
+`concurrency` 串行去重，一天命中任意一次即完成签到。
+
+> ℹ️ GitHub 会对**连续 60 天没有任何提交活动**的公开仓库自动停用 `schedule`。
+> 本工作流每次运行都会加密回写令牌池，并在距上次心跳 ≥ 20 天时更新 `.state/heartbeat` 提交，因此不会触发该限制。
+>
+> ⚠️ 2026-12 平台曾出现「私有仓库 schedule 不创建运行」的情况，本仓库已迁移为公开仓库。
+> 若 Actions 列表里长期只有 `workflow_dispatch` 记录、没有任何 `schedule` 记录：
+> 1. 确认 Actions 页工作流为启用状态（没有 disabled 提示）、默认分支为 `main`；
+> 2. 手动点一次 **Run workflow** 可恢复注册，或对 workflow 做一次 disable → enable；
+> 3. 仍未触发可接外部定时（如 cron-job.org）调用
+>    `POST https://api.github.com/repos/phyasiko/WorkBuddy-Daily/actions/workflows/workbuddy.yml/dispatches`，
+>    Body `{"ref":"main"}`，用仅授予本仓库 `Actions: write` 的 fine-grained PAT 即可。
+
+## 运行日志与通知
+
+- **实时日志**：`PYTHONUNBUFFERED=1` + `python -u` + 逐行 flush；每个任务前有 `▶️ 执行: 任务名`，超过 1 秒有 `⏱️ 用时`，无操作会写 `ℹ️ 无操作`，结尾输出 `🏁 本次运行完成，总用时`。
+- **Job Summary**：运行结束把完整报告写入 Actions 页面顶部的 Summary，不必翻日志。
+- **推送报告**（Bark / PushPlus 等）：积分与到期提醒、本轮积分变化、成长等级/连签、本轮执行与跳过的任务、成长任务完成度、活动体检（成长任务状态 + 每日签到 + 已下线活动）。
+
+## 命令行
+
+```bash
+python workbuddy_daily.py                # 全流程
+python workbuddy_daily.py --query        # 仅查询积分/用量/成长
+python workbuddy_daily.py --refresh      # 仅刷新 Token
+python workbuddy_daily.py --audit        # 仅活动体检（只读）
+python workbuddy_daily.py --sign-retry-only
+python workbuddy_daily.py --tasks checkin,travel    # 白名单子任务
+python workbuddy_daily.py --skip-tasks lottery      # 跳过子任务
+```
+
+`WORKBUDDY_TASKS` / `WORKBUDDY_SKIP_TASKS` 常用代号：
+`checkin` 每日签到、`travel` 旅行、`lottery` 抽奖、`redeem` 连登兑换、`makeup` 补签、`gift` 礼包补偿、`badges` 徽章、`blindbox` 盲盒、`buddy_info` Buddy 信息、`discover` 发现应用。
+
+## 主要环境变量
+
+| 变量 | 说明 |
+| :--- | :--- |
+| `WORKBUDDY_REFRESH_TOKEN` | 必填，多账号换行分隔，格式 `手机号:AT:RT` |
+| `WORKBUDDY_TASKS` / `WORKBUDDY_SKIP_TASKS` | 子任务白名单/黑名单 |
+| `WORKBUDDY_NOTIFY` | `always`（默认）/ `fail` / `0` |
+| `BARK_URL` / `PUSHPLUS_TOKEN` / `WXPUSHER_*` / `SERVERCHAN_SENDKEY` / `WECOM_WEBHOOK` / `DINGTALK_WEBHOOK` | 推送渠道（配一个即可） |
+| `WORKBUDDY_ACTIVITY_AUDIT` | 设为 `0` 关闭活动体检 |
+| `WORKBUDDY_AUDIT_ONLY` | 设为 `1` 只体检不执行任务 |
+| `WORKBUDDY_DESKTOP_VERSION` | 手动锁定桌面版本（默认自动查官网最新版） |
+| `WORKBUDDY_DESKTOP_VERSION_AUTO` | 设为 `0` 关闭官网版本自动查询 |
+| `WORKBUDDY_MP_VERSION` / `WORKBUDDY_APP_VERSION` | 小程序 / App 版本覆盖（默认 2.14.0） |
+
+桌面端版本由脚本启动时查询公开接口 `https://www.workbuddy.cn/v2/update?platform=workbuddy-win32-x64-user` 自动跟进。
+
+## 仓库文件
+
+| 文件 | 说明 |
+| :--- | :--- |
+| `workbuddy_daily.py` | 主脚本（签到 + 成长中心 + 互动玩法 + 体检 + 推送） |
+| `.github/workflows/workbuddy.yml` | GitHub Actions 定时/手动工作流 |
+| `workbuddy_login.py` | 短信登录获取令牌工具（需要重新登录时用） |
+| `wb_refresh_tokens.json.enc` | 令牌池密文（运行后自动回写；明文不落仓库） |
+| `.state/heartbeat` | 仓库活跃心跳（防止公开仓库 60 天无活动被停用 schedule） |
+| `LICENSE` / `NOTICE.md` | 许可与声明 |
+
+> 🔐 敏感信息约定：手机号、AT/RT、推送地址等只放 Actions Secrets；仓库内不要提交 `wb_refresh_tokens.json` 等明文凭据。
+
+## 许可
+
+基于 [L0NE-6/WorkBuddy-Daily](https://github.com/L0NE-6/WorkBuddy-Daily) 修改，沿用 MIT License，版权与免责声明见 `LICENSE`、`NOTICE.md`。

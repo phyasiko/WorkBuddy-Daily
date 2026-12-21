@@ -1,0 +1,168 @@
+name: 🌱 WorkBuddy Daily
+
+on:
+  schedule:
+    # GitHub cron 用 UTC，北京时间 = UTC+8。全部避开整点高峰（xx:17/xx:43 错峰）。
+    # GitHub schedule 是 best-effort：高负载时会延迟甚至跳过单个时间点；
+    # 这里铺 7 个错峰时间点做冗余，任一次命中即可完成当日签到，
+    # 多次命中由 concurrency(group: workbuddy) 串行去重、不会并发冲突。
+    - cron: "17 23 * * *"    # 北京 07:17
+    - cron: "43 1 * * *"     # 北京 09:43
+    - cron: "17 4 * * *"     # 北京 12:17
+    - cron: "43 6 * * *"     # 北京 14:43
+    - cron: "17 9 * * *"     # 北京 17:17
+    - cron: "43 11 * * *"    # 北京 19:43
+    - cron: "37 15 * * *"    # 北京 23:37
+  workflow_dispatch:          # 支持手动触发
+    inputs:
+      audit_only:
+        description: "只做活动体检（在线/过期/未做/领奖），不执行任务"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: workbuddy
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TZ: Asia/Shanghai   # runner 默认 UTC：不加会把日志时间与补签日期算错一天
+      PYTHONUNBUFFERED: "1"   # 日志实时输出，避免 Actions 里“卡在 python 步骤”看不到进度
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install deps
+        run: pip install requests
+
+      - name: Restore benefit guard
+        uses: actions/cache@v4
+        with:
+          path: workbuddy_benefit_state.json
+          key: workbuddy-benefit-state-${{ github.run_id }}
+          restore-keys: |
+            workbuddy-benefit-state-
+
+      # 公开仓库不保存任何明文凭据：
+      # 令牌池在仓库中只以 AES 加密文件 wb_refresh_tokens.json.enc 存在，
+      # 解密密钥仅保存在 Actions Secret（WORKBUDDY_STORE_KEY）。
+      - name: Decrypt token store
+        env:
+          WORKBUDDY_STORE_KEY: ${{ secrets.WORKBUDDY_STORE_KEY }}
+        run: |
+          if [ ! -f wb_refresh_tokens.json.enc ]; then
+            echo "未发现加密令牌池，稍后将由 WORKBUDDY_REFRESH_TOKEN 初始化"
+            exit 0
+          fi
+          if [ -z "$WORKBUDDY_STORE_KEY" ]; then
+            echo "::error::缺少 Secret WORKBUDDY_STORE_KEY，无法解密 wb_refresh_tokens.json.enc"
+            exit 1
+          fi
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+            -in wb_refresh_tokens.json.enc -out wb_refresh_tokens.json \
+            -pass env:WORKBUDDY_STORE_KEY
+          chmod 600 wb_refresh_tokens.json
+          echo "🔓 已解密令牌池"
+
+      - name: Detect account config
+        id: config
+        env:
+          WORKBUDDY_REFRESH_TOKEN: ${{ secrets.WORKBUDDY_REFRESH_TOKEN }}
+        run: |
+          if [ -n "$WORKBUDDY_REFRESH_TOKEN" ]; then
+            echo "cn=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cn=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run WorkBuddy (签到 · 成长任务 · 体检 · 推送)
+        if: steps.config.outputs.cn == 'true'
+        env:
+          WORKBUDDY_REFRESH_TOKEN: ${{ secrets.WORKBUDDY_REFRESH_TOKEN }}
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          BARK_URL: ${{ secrets.BARK_URL }}
+          WXPUSHER_APP_TOKEN: ${{ secrets.WXPUSHER_APP_TOKEN }}
+          WXPUSHER_UID: ${{ secrets.WXPUSHER_UID }}
+          SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+          DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
+          DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
+          WORKBUDDY_TASKS: ${{ secrets.WORKBUDDY_TASKS }}
+          WORKBUDDY_SKIP_TASKS: ${{ secrets.WORKBUDDY_SKIP_TASKS }}
+          WORKBUDDY_MAKEUP_MAX_PER_RUN: ${{ secrets.WORKBUDDY_MAKEUP_MAX_PER_RUN }}
+          WORKBUDDY_ACTIVITY_CHAT_FALLBACK: ${{ secrets.WORKBUDDY_ACTIVITY_CHAT_FALLBACK }}
+          WORKBUDDY_NOTIFY: ${{ secrets.WORKBUDDY_NOTIFY }}
+          WORKBUDDY_AUDIT_ONLY: ${{ inputs.audit_only || 'false' }}
+        run: python -u workbuddy_daily.py
+
+      - name: No account configured
+        if: ${{ always() && steps.config.outputs.cn != 'true' }}
+        run: echo "::warning::未配置 WORKBUDDY_REFRESH_TOKEN，跳过签到。"
+
+      # 令牌池加密后提交回仓库（仅密文），并定期写心跳文件：
+      # 公开仓库若连续 60 天没有任何提交活动，GitHub 会自动停用 schedule。
+      - name: Persist encrypted runtime state
+        if: always()
+        env:
+          WORKBUDDY_STORE_KEY: ${{ secrets.WORKBUDDY_STORE_KEY }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [ -f wb_refresh_tokens.json ]; then
+            if [ -n "$WORKBUDDY_STORE_KEY" ]; then
+              openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 \
+                -in wb_refresh_tokens.json -out wb_refresh_tokens.json.enc \
+                -pass env:WORKBUDDY_STORE_KEY
+              echo "🔒 令牌池已加密"
+            else
+              echo "::warning::未设置 WORKBUDDY_STORE_KEY，跳过令牌状态回写（不会提交明文）"
+            fi
+          fi
+
+          # 心跳：首次运行或距上次心跳 >= 20 天时更新，防止 60 天无活动被停用 schedule
+          mkdir -p .state
+          TODAY=$(date +%F)
+          LAST=$(cat .state/heartbeat 2>/dev/null || true)
+          NEED_HB=0
+          if [ -z "$LAST" ]; then
+            NEED_HB=1
+          else
+            LAST_TS=$(date -d "$LAST" +%s 2>/dev/null || echo 0)
+            NOW_TS=$(date -d "$TODAY" +%s)
+            if [ $(( (NOW_TS - LAST_TS) / 86400 )) -ge 20 ]; then
+              NEED_HB=1
+            fi
+          fi
+          if [ "$NEED_HB" = "1" ]; then
+            echo "$TODAY" > .state/heartbeat
+          fi
+
+          if [ -f wb_refresh_tokens.json.enc ]; then
+            git add -f wb_refresh_tokens.json.enc
+          fi
+          if [ -f .state/heartbeat ]; then
+            git add -f .state/heartbeat
+          fi
+
+          if git diff --cached --quiet; then
+            echo "运行状态无变化"
+          else
+            git commit -m "chore: 更新加密运行状态 [skip ci]"
+            git push
+          fi
