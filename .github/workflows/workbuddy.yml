@@ -126,10 +126,23 @@ jobs:
 
           if [ -f wb_refresh_tokens.json ]; then
             if [ -n "$WORKBUDDY_STORE_KEY" ]; then
-              openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 \
-                -in wb_refresh_tokens.json -out wb_refresh_tokens.json.enc \
-                -pass env:WORKBUDDY_STORE_KEY
-              echo "🔒 令牌池已加密"
+              NEED_ENC=1
+              if [ -f wb_refresh_tokens.json.enc ]; then
+                if openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+                     -in wb_refresh_tokens.json.enc -out /tmp/wb_old_tokens.json \
+                     -pass env:WORKBUDDY_STORE_KEY 2>/dev/null \
+                   && cmp -s /tmp/wb_old_tokens.json wb_refresh_tokens.json; then
+                  NEED_ENC=0
+                  echo "令牌池无变化，保持现有密文"
+                fi
+                rm -f /tmp/wb_old_tokens.json
+              fi
+              if [ "$NEED_ENC" = "1" ]; then
+                openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 \
+                  -in wb_refresh_tokens.json -out wb_refresh_tokens.json.enc \
+                  -pass env:WORKBUDDY_STORE_KEY
+                echo "🔒 令牌池已加密"
+              fi
             else
               echo "::warning::未设置 WORKBUDDY_STORE_KEY，跳过令牌状态回写（不会提交明文）"
             fi
