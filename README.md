@@ -34,12 +34,14 @@ WorkBuddy 每日签到与成长中心自动领取脚本（个人维护版），�
 仓库为**公开仓库**，所有敏感数据只保存在 Actions Secrets 中，仓库文件里不含手机号、令牌等个人信息：
 - `WORKBUDDY_REFRESH_TOKEN`（必填，第 1 个账号，格式 `手机号:AT:RT` 或令牌 JSON）
 - `WORKBUDDY_REFRESH_TOKEN_1` ～ `WORKBUDDY_REFRESH_TOKEN_10`（可选，多账号时每个 Secret 放一个账号的 `手机号:AT:RT`；`_1` 与旧变量是同一账号时会自动去重）
-- `WORKBUDDY_STORE_KEY`（必填，令牌池加密密钥；用 `openssl rand -hex 32` 生成，创建后不要更改）
+- `WORKBUDDY_STORE_KEY`（必填，令牌池加密密钥；用 `openssl rand -hex 32` 生成，建议保持不变）
 - `BARK_URL`（可选，iOS Bark 推送）
 - 其它可选推送渠道：`PUSHPLUS_TOKEN` / `WXPUSHER_APP_TOKEN`+`WXPUSHER_UID` / `SERVERCHAN_SENDKEY` / `WECOM_WEBHOOK` / `DINGTALK_WEBHOOK`+`DINGTALK_SECRET`
 - `WORKBUDDY_NOTIFY`（可选，`always` 默认 / `fail` 仅异常时推 / `0` 关闭）
 
 令牌池在仓库中只以 AES-256 加密文件 `wb_refresh_tokens.json.enc` 存在：运行前用 `WORKBUDDY_STORE_KEY` 解密，运行后重新加密并提交；明文 `wb_refresh_tokens.json` 已被 `.gitignore` 忽略，不会被提交。`workbuddy_benefit_state.json` 只走 Actions 缓存，不落仓库。
+
+若 `WORKBUDDY_STORE_KEY` 被更换、或 fork/分享后使用了自己的 key 导致旧密文解不开，工作流不会中断：会跳过旧令牌池，直接从 `WORKBUDDY_REFRESH_TOKEN[_N]` 自动重建并用新 key 重新加密回写。注意此时 Secret 里必须是**当前可用**的 Refresh Token（旧 RT 已被轮换时请重新登录获取）。
 
 ### 多账号用法
 
