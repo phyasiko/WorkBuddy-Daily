@@ -627,7 +627,7 @@ def refresh_all(verbose=True):
             except Exception:
                 store = {}
         updated = {}
-        for user, ent in list(store.items()):
+        for acct_no, (user, ent) in enumerate(list(store.items()), 1):
             rt = ent.get("refresh_token")
             if not rt:
                 continue
@@ -652,8 +652,7 @@ def refresh_all(verbose=True):
                     env_rt = ""
                 if env_rt and env_rt != rt:
                     if verbose:
-                        print("   🔄 %s 令牌池 RT 已吊销，改用环境变量里的新 RT 重试"
-                              % mask_phone(user))
+                        print("   🔄 账号%d 令牌池 RT 已吊销，改用环境变量里的新 RT 重试" % acct_no)
                     try:
                         at, nrt = refresh_one(env_rt, ent.get("access_token", ""))
                     except Exception as e:
@@ -665,9 +664,9 @@ def refresh_all(verbose=True):
                 _rebuild_token_file(store)
                 updated[user] = at
                 if verbose:
-                    print("   🔄 %s token已续期" % mask_phone(user))
+                    print("   🔄 账号%d token已续期" % acct_no)
             elif verbose:
-                print("   ⚠️ %s 续期失败: %s" % (mask_phone(user), nrt))
+                print("   ⚠️ 账号%d 续期失败: %s" % (acct_no, nrt))
             time.sleep(1)
         return updated
 
@@ -802,14 +801,13 @@ def auto_refresh():
         print("🔑 检查到 %d 个账号需要续期..." % len(due))
         updated = {}
         bad_rt = 0
-        for user, ent in due.items():
+        for acct_no, (user, ent) in enumerate(due.items(), 1):
             if not ent.get("refresh_token"):     # 只有 AT：刷不了，别报成“续期失败”
-                print("   ℹ️ %s 只有 AT 没有 RT，无法续期（AT 到期后请重新获取一行完整凭据）"
-                      % mask_phone(user))
+                print("   ℹ️ 账号%d 只有 AT 没有 RT，无法续期（AT 到期后请重新获取一行完整凭据）" % acct_no)
                 continue
             tips = _token_sanity(ent.get("refresh_token", ""), ent.get("access_token", ""))
             if tips:
-                print("   🩺 %s 凭据体检:" % mask_phone(user))
+                print("   🩺 账号%d 凭据体检:" % acct_no)
                 for t in tips[:3]:
                     print("      · %s" % t)
             try:
@@ -823,9 +821,9 @@ def auto_refresh():
                 _save_refresh_store(store)
                 _rebuild_token_file(store)
                 updated[user] = at
-                print("   🔄 %s token已自动续期(新有效期90天)" % mask_phone(user))
+                print("   🔄 账号%d token已自动续期(新有效期90天)" % acct_no)
             else:
-                print("   ⚠️ %s 续期失败: %s" % (mask_phone(user), nrt))
+                print("   ⚠️ 账号%d 续期失败: %s" % (acct_no, nrt))
                 if ("token format error" in str(nrt)) or ("12153" in str(nrt)):
                     bad_rt += 1
             time.sleep(1)
@@ -3587,12 +3585,15 @@ def collect_activity_audit(s, uid, log=None):
 
 
 def build_activity_audit_text(report, note=""):
-    """把 collect_activity_audit 的结果渲染成详细中文通知段落。"""
+    """把 collect_activity_audit 的结果渲染成详细中文通知段落。
+
+    note 参数保留只为兼容旧调用；公开日志/摘要不输出手机号。
+    """
     if not report:
         return []
     lines = []
     sm = report.get("summary") or {}
-    lines.append("🩺 活动体检%s" % ("（%s）" % mask_phone(note) if note else ""))
+    lines.append("🩺 活动体检")
     lines.append("   成长中心下发 %d 项 ｜ 自动可做 %d ｜ 需人工 %d ｜ 待领奖 %d" % (
         sm.get("growth_total", 0), sm.get("auto_able", 0),
         sm.get("manual", 0), sm.get("want_claim", 0)))
@@ -4167,7 +4168,7 @@ def run_account(idx, acc):
     tok = acc.get("access_token", "")
     if not tok:
         log("")
-        log("╭─ 👤 账号%d  %s" % (idx, mask_phone(acc.get("note", ""))))
+        log("╭─ 👤 账号%d" % idx)
         log("  ❌ AT 为空（续期失败或凭据缺失），跳过此账号")
         return msgs, {"idx": idx, "note": acc.get("note", ""), "done": 0, "total": 0,
                       "rest": ["凭据缺失"], "level": "?", "energy": "?"}
@@ -4176,7 +4177,7 @@ def run_account(idx, acc):
     s = new_api(tok)
 
     log("")
-    log("╭─ 👤 账号%d  %s" % (idx, mask_phone(acc.get("note", ""))))
+    log("╭─ 👤 账号%d" % idx)
     # 先探成长域：企业版账号在这里就能识别（无个人成长体系），
     # 避免把上游 403 误报成「凭据失效」、也避免对注定被拒的端点空发请求。
     for probe_attempt in (1, 2):
@@ -4414,8 +4415,8 @@ def run_account(idx, acc):
             pass
     # 签到结论：供 WORKBUDDY_NOTIFY 判断本轮是否「正常」
     summary["checked_in"] = bool(_checkin_state.get("checked_in"))
-    log("🏁 %s: 成长任务完成%s/%s%s 等级%s 剩余: %s" % (
-        mask_phone(acc.get("note", "")), done, len(st_all),
+    log("🏁 账号%d: 成长任务完成%s/%s%s 等级%s 剩余: %s" % (
+        idx, done, len(st_all),
         ("（任务行 %s）" % source_text) if source_text else "",
         prof2.get("level", "?"),
         ", ".join(task_cn(code) for code in rest) if rest else "无"))
@@ -4449,12 +4450,11 @@ def build_summary(summaries):
             "%s%d" % (label, source_counts[key])
             for key, label in source_labels if key in source_counts
         )
-        note = sm.get("note", "")[:16]
         rest = sm.get("rest") or []
         # 翻译任务代码为中文
         rest_cn = [task_cn(r) for r in rest]
 
-        lines.append("👤 账号%d  %s" % (idx, mask_phone(note)))
+        lines.append("👤 账号%d" % idx)
         before = sm.get("credits_before")
         after = sm.get("credits_after")
         if isinstance(before, (int, float)) and isinstance(after, (int, float)):
@@ -4484,7 +4484,7 @@ def build_summary(summaries):
         else:
             lines.append("   ✅ 成长任务已全部完成！")
         # 活动体检详细报告（在线/下线/过期、做了什么/没做什么、领奖状态）
-        audit_lines = build_activity_audit_text(sm.get("activity_audit"), note=note)
+        audit_lines = build_activity_audit_text(sm.get("activity_audit"))
         if audit_lines:
             lines.append("")
             lines.extend(audit_lines)
@@ -4514,36 +4514,89 @@ _BARK_GROW_MARK = {
     "已领奖": "✅", "已达标待领": "🎁", "进行中": "⏳",
     "未接受": "⬜", "未解锁": "🔒",
 }
+_BARK_GROW_ORDER = {"已达标待领": 0, "进行中": 1, "未接受": 2, "未解锁": 3, "已领奖": 4}
+
+
+def _bark_width(text):
+    """估算手机通知正文宽度：半角字符=1，中文/全角符号/emoji=2。"""
+    w = 0
+    for ch in str(text or ""):
+        o = ord(ch)
+        if o < 0x2E80 or ch in "·—…":
+            w += 1
+        else:
+            w += 2
+    return w
+
+
+def _bark_pack(items, max_width=34, sep=" · "):
+    """按宽度把短语打包成多行：只在短语边界换行，避免手机端把词从中间折断。"""
+    lines, cur = [], ""
+    for item in items:
+        item = str(item or "").strip()
+        if not item:
+            continue
+        if not cur:
+            cur = item
+        elif _bark_width(cur + sep + item) <= max_width:
+            cur = cur + sep + item
+        else:
+            lines.append(cur)
+            cur = item
+    if cur:
+        lines.append(cur)
+    return lines
 
 
 def _bark_short_title(title):
     """成长任务标题压缩成适合通知一行展示的短名。"""
     t = str(title or "").strip()
-    t = t.replace("关注「腾讯 WorkBuddy」公众号与视频号", "关注公众号/视频号")
-    t = t.replace("领取一只", "领取").replace("体验「", "").replace("」", "")
-    t = t.replace("公众号与视频号", "公众号/视频号")
+    for old, new in (
+        ("关注「腾讯 WorkBuddy」公众号与视频号", "关注公众号/视频号"),
+        ("体验 WorkBuddy「发现应用」", "体验发现应用"),
+        ("体验「发现应用」", "体验发现应用"),
+        ("领取一只 Buddy", "领取 Buddy"),
+        ("领取一只", "领取"),
+    ):
+        t = t.replace(old, new)
     return t
 
 
 def _bark_expiry_items(expiry):
-    """把 credits_expiry 拆成 [(天数, 短文本)]，按到期天数从近到远排序。"""
+    """把 credits_expiry 拆成 [(排序键, 短文本)]，按到期先后排列。"""
     items = []
     for raw in re.split(r"[｜|]", str(expiry or "")):
-        raw = raw.strip()
+        raw = re.sub(r"^[⏰\s]+", "", str(raw or "").strip())
         if not raw:
             continue
+        batch = re.search(r"(\d+)\s*天内共\s*(\d+)\s*批\s*([\d,.]+)\s*分", raw)
+        if batch:
+            items.append((10 ** 9, "%s 天内共 %s 批 · %s 分" % (
+                batch.group(1), batch.group(2), batch.group(3))))
+            continue
         day_m = re.search(r"(\d+)\s*天后", raw)
-        day = int(day_m.group(1)) if day_m else 10 ** 9
+        if day_m:
+            day = int(day_m.group(1))
+        elif "今天" in raw:
+            day = 0
+        else:
+            day = 10 ** 9
         date_m = re.search(r"(?<!\d)(\d{1,2})-(\d{1,2})(?!\d)", raw)
         amount_m = re.search(r"([\d,]+(?:\.\d+)?)\s*分", raw)
+        tag_m = re.search(r"(月包清零|到期)", raw)
         if date_m and amount_m:
-            text = "%s-%s %s分" % (date_m.group(1).zfill(2), date_m.group(2).zfill(2), amount_m.group(1))
+            text = "%s-%s" % (date_m.group(1).zfill(2), date_m.group(2).zfill(2))
+            if tag_m:
+                text += " " + tag_m.group(1)
+            text += " %s 分" % amount_m.group(1)
             if day_m:
-                text += "（%d天）" % day
+                text += "（%s 天后）" % day
+            elif "今天" in raw:
+                text += "（今天）"
         elif amount_m and day_m:
-            text = "%s分（%d天）" % (amount_m.group(1), day)
+            text = "%s 分（%s 天后）" % (amount_m.group(1), day)
         else:
-            text = re.sub(r"^[⏰\s]+", "", raw)
+            text = raw
         items.append((day, text))
     items.sort(key=lambda x: (x[0], x[1]))
     return items
@@ -4556,7 +4609,7 @@ def build_bark_title(summaries):
         if sm.get("checked_in") is True:
             streak = sm.get("checkin_streak")
             return "🌱 WorkBuddy · 已签到%s" % (
-                " · 连签%s天" % streak if streak not in (None, "", "?") else "")
+                " · 连签 %s 天" % streak if streak not in (None, "", "?") else "")
         if sm.get("checked_in") is False:
             return "⚠️ WorkBuddy · 未确认签到"
     return "🌱 WorkBuddy · 签到报告"
@@ -4578,7 +4631,11 @@ def build_bark_subtitle(summaries):
 
 
 def build_bark_summary(summaries):
-    """Bark 纯文本报告：一屏可读，按「签到 → 积分 → 成长 → 本轮 → 到期」排列。"""
+    """Bark 纯文本报告：分块 + 空行 + 短行，手机一屏内清晰可读。
+
+    版式约定：每行宽度控制在约 23 个汉字以内，只在块内短语边界换行，
+    避免 iOS 通知正文自动折行时把「体验」这类词拆开。
+    """
     ordered = sorted(summaries, key=lambda x: x.get("idx", 0))
     multi = len(ordered) > 1
     out = []
@@ -4590,21 +4647,22 @@ def build_bark_summary(summaries):
         total = sm.get("total", 0) or 0
         total_done += done
         total_tasks += total
-        lines = []
+        blocks = []
         if multi:
-            lines.append("━━ %s ━━" % (mask_phone(sm.get("note", "") or "") or ("账号%s" % idx)))
+            blocks.append(["━━ 账号 %d ━━" % idx])
 
-        # 签到结论
+        # 块 1：今日状态
+        status = []
         streak = sm.get("checkin_streak")
-        streak_txt = " · 连签 %s 天" % streak if str(streak) not in ("", "None", "?", "0", "0.0") else ""
+        streak_txt = ("，连签 %s 天" % streak
+                      if str(streak) not in ("", "None", "?", "0", "0.0") else "")
         if sm.get("checked_in") is True:
-            lines.append("✅ 今日已签到%s" % streak_txt)
+            status.append("✅ 今日已签到%s" % streak_txt)
         elif sm.get("checked_in") is False:
-            lines.append("⚠️ 今日未确认签到%s" % streak_txt)
+            status.append("⚠️ 今日未确认签到%s" % streak_txt)
         else:
-            lines.append("ℹ️ 签到状态未知%s" % streak_txt)
+            status.append("ℹ️ 签到状态未知%s" % streak_txt)
 
-        # 积分与等级
         before = sm.get("credits_before")
         after = sm.get("credits_after")
         if isinstance(before, (int, float)) and isinstance(after, (int, float)):
@@ -4615,14 +4673,14 @@ def build_bark_summary(summaries):
                 dtext = "（本轮 -%s）" % _clean_num(abs(delta))
             else:
                 dtext = ""
-            lines.append("💰 积分 %s%s" % (_clean_num(after), dtext))
+            status.append("💰 积分 %s%s" % (_clean_num(after), dtext))
         else:
             credits = str(sm.get("credits") or "").strip()
             m = re.search(r"剩余积分合计\s*([\d,.]+)", credits)
             if m:
-                lines.append("💰 积分 %s" % m.group(1))
+                status.append("💰 积分 %s" % m.group(1))
             elif credits:
-                lines.append("💰 %s" % credits[:40])
+                status.append("💰 %s" % credits[:40])
         metrics = []
         if str(sm.get("level", "?")) not in ("", "?", "None"):
             metrics.append("Lv.%s" % sm.get("level"))
@@ -4632,38 +4690,45 @@ def build_bark_summary(summaries):
         if str(streak_active) not in ("", "?", "None", "0", "0.0"):
             metrics.append("活跃连签 %s 天" % streak_active)
         if metrics:
-            lines.append("🏅 " + " · ".join(metrics))
+            status.append("🏅 " + " · ".join(metrics))
+        blocks.append(status)
 
-        # 成长任务（每项一行内展示状态）
+        # 块 2：成长任务（待办在前，已领奖在后；每项单独一行）
         audit = sm.get("activity_audit") or {}
         grows = audit.get("growth") or []
+        growth = []
         if grows:
-            parts = []
-            for g in grows:
+            if total:
+                head = "成长任务 %s/%s" % (done, total)
+            else:
+                gdone = sum(1 for g in grows if g.get("state") == "已领奖")
+                head = "成长任务 %s/%s" % (gdone, len(grows))
+            growth.append("🎯 " + head)
+            grows_sorted = sorted(
+                enumerate(grows),
+                key=lambda p: (_BARK_GROW_ORDER.get(p[1].get("state"), 5), p[0]))
+            for _, g in grows_sorted:
                 mark = _BARK_GROW_MARK.get(g.get("state"), "·")
                 name = _bark_short_title(g.get("title"))
                 if g.get("manual") and g.get("state") != "已领奖":
-                    name += "（人工）"
-                parts.append("%s %s" % (mark, name))
-            if total:
-                head = "成长 %s/%s" % (done, total)
-            else:
-                gdone = sum(1 for g in grows if g.get("state") == "已领奖")
-                head = "成长 %s/%s" % (gdone, len(grows))
-            lines.append("🎯 %s｜%s" % (head, " · ".join(parts)))
+                    name += "（需人工）"
+                growth.append("%s %s" % (mark, name))
         elif total:
-            lines.append("🎯 成长任务 %s/%s" % (done, total))
+            growth.append("🎯 成长任务 %s/%s" % (done, total))
             rest = sm.get("rest") or []
             if rest:
-                lines.append("⏳ 待办：" + "、".join(task_cn(c) for c in rest))
+                growth.append("⏳ 待办：" + "、".join(task_cn(c) for c in rest))
         else:
-            lines.append("🎯 成长任务：当前无下发")
+            growth.append("🎯 成长任务：当前无下发")
+        blocks.append(growth)
 
-        # 本轮执行 / 跳过
+        # 块 3：本轮做了什么 / 跳过了什么
         ops_done = sm.get("ops_done") or []
         ops_skip = sm.get("ops_skip") or []
         if ops_done:
-            lines.append("🔧 本轮：%s" % "、".join(ops_done))
+            block = ["🔧 本轮完成 %d 项" % len(ops_done)]
+            block.extend(_bark_pack(ops_done))
+            blocks.append(block)
         if ops_skip:
             skipped = []
             for item in ops_skip:
@@ -4673,22 +4738,26 @@ def build_bark_summary(summaries):
                 if item:
                     skipped.append(item)
             if skipped:
-                lines.append("⏭️ 跳过：%s" % "；".join(skipped))
+                blocks.append(["⏭ 本轮跳过 %d 项" % len(skipped)]
+                              + ["· " + x for x in skipped])
 
-        # 积分到期（只展示最近 3 批）
+        # 块 4：积分到期（每批单独一行，按临近程度排序）
         exp_items = _bark_expiry_items(sm.get("credits_expiry"))
         if exp_items:
-            shown = "｜".join(text for _, text in exp_items[:3])
-            if len(exp_items) > 3:
-                shown += " 等%d批" % len(exp_items)
-            lines.append("⏰ 到期：%s" % shown)
+            block = ["⏰ 积分到期"]
+            for _, text in exp_items[:4]:
+                block.append("· " + text)
+            if len(exp_items) > 4:
+                block.append("· 另有 %d 批" % (len(exp_items) - 4))
+            blocks.append(block)
 
-        # 已过期/下线活动
-        retired = audit.get("retired") or []
-        if retired:
-            lines.append("🚫 已下线：%s" % "、".join(retired))
+        # 已下线活动只在体检模式显示（日常推送里是固定噪音）
+        if AUDIT_ONLY:
+            retired = audit.get("retired") or []
+            if retired:
+                blocks.append(["🚫 已下线活动"] + ["· " + str(x) for x in retired])
 
-        out.append("\n".join(lines))
+        out.append("\n\n".join("\n".join(b) for b in blocks))
 
     if multi:
         out.append("━━ 汇总 ━━\n👥 %d 个账号 · 成长任务 %s/%s" % (
