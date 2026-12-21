@@ -32,13 +32,30 @@ WorkBuddy 每日签到与成长中心自动领取脚本（个人维护版），�
 ### GitHub Actions（当前使用方式）
 
 仓库为**公开仓库**，所有敏感数据只保存在 Actions Secrets 中，仓库文件里不含手机号、令牌等个人信息：
-- `WORKBUDDY_REFRESH_TOKEN`（必填，格式 `手机号:AT:RT` 或令牌 JSON）
+- `WORKBUDDY_REFRESH_TOKEN`（必填，第 1 个账号，格式 `手机号:AT:RT` 或令牌 JSON）
+- `WORKBUDDY_REFRESH_TOKEN_1` ～ `WORKBUDDY_REFRESH_TOKEN_10`（可选，多账号时每个 Secret 放一个账号的 `手机号:AT:RT`；`_1` 与旧变量是同一账号时会自动去重）
 - `WORKBUDDY_STORE_KEY`（必填，令牌池加密密钥；用 `openssl rand -hex 32` 生成，创建后不要更改）
 - `BARK_URL`（可选，iOS Bark 推送）
 - 其它可选推送渠道：`PUSHPLUS_TOKEN` / `WXPUSHER_APP_TOKEN`+`WXPUSHER_UID` / `SERVERCHAN_SENDKEY` / `WECOM_WEBHOOK` / `DINGTALK_WEBHOOK`+`DINGTALK_SECRET`
 - `WORKBUDDY_NOTIFY`（可选，`always` 默认 / `fail` 仅异常时推 / `0` 关闭）
 
 令牌池在仓库中只以 AES-256 加密文件 `wb_refresh_tokens.json.enc` 存在：运行前用 `WORKBUDDY_STORE_KEY` 解密，运行后重新加密并提交；明文 `wb_refresh_tokens.json` 已被 `.gitignore` 忽略，不会被提交。`workbuddy_benefit_state.json` 只走 Actions 缓存，不落仓库。
+
+### 多账号用法
+
+推荐一个账号一个 Secret（GitHub 单个 Secret 上限 48 KB，而一个账号的 `手机号:AT:RT` 只有约 1.5 KB，长度完全不构成问题）：
+
+| Secret 名 | 对应账号 |
+| :--- | :--- |
+| `WORKBUDDY_REFRESH_TOKEN`（已有，保持不变） | 第 1 个账号 |
+| `WORKBUDDY_REFRESH_TOKEN_2` | 第 2 个账号 |
+| `WORKBUDDY_REFRESH_TOKEN_3` | 第 3 个账号（最多支持到 `_10`） |
+
+也可以全部按编号命名（`_1`、`_2`…），`_1` 与 `WORKBUDDY_REFRESH_TOKEN` 同时存在且是同一账号时会自动合并去重。运行时会依次处理所有账号，日志用 `账号1`、`账号2` 区分；Bark 推送会按账号分块并附汇总。
+
+- 删除某个 `WORKBUDDY_REFRESH_TOKEN_N` 后，下一轮会自动把该账号从令牌池中移除；
+- 重新登录某账号后，直接更新对应编号的 Secret 即可（脚本按令牌签发时间取较新的那份，不会被旧值覆盖）；
+- 账号内的补签/礼包等本地状态均按账号 UID 哈希隔离，互不影响。
 
 Actions 页面 → **Run workflow**：
 - `audit_only = false`：正常执行（签到 → 成长任务 → 互动玩法 → 领奖 → 推送），约 30~60 秒

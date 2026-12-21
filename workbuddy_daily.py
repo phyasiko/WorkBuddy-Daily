@@ -26,7 +26,9 @@
    🐧 青龙友好       纯 API 直接跑，无需浏览器或客户端
 
 🚀 使用方法（GitHub Actions，仓库当前用法）
-   1. Secrets 配置 WORKBUDDY_REFRESH_TOKEN（必填）+ BARK_URL 等推送变量（可选）
+   1. Secrets 配置 WORKBUDDY_REFRESH_TOKEN（必填，第1个账号）；多账号再加
+      WORKBUDDY_REFRESH_TOKEN_2、_3…（每个 Secret 一个账号的 手机号:AT:RT）
+      + BARK_URL 等推送变量（可选）
    2. Actions 页面点 Run workflow，或等定时计划（每天 7 个错峰时间点）
    3. 运行中日志实时输出（▶️开始 / ⏱️耗时 / 🏁总结），结束后写入 Job Summary 并推送报告
 
@@ -48,7 +50,8 @@
    python workbuddy_daily.py --skip-tasks lottery,redeem  跳过指定子任务
 
 🔑 环境变量
-   WORKBUDDY_REFRESH_TOKEN   【必填】多账号刷新令牌，换行分隔
+   WORKBUDDY_REFRESH_TOKEN   【必填】第1个账号刷新令牌（手机号:AT:RT）
+   WORKBUDDY_REFRESH_TOKEN_1.._10  【可选】按账号编号的刷新令牌，每个 Secret 一个账号
    WORKBUDDY_TASKS           【可选】白名单：只跑列出的子任务（逗号/空格分隔）
    WORKBUDDY_SKIP_TASKS      【可选】黑名单：跳过列出的子任务
      常用代号：checkin 每日签到 / travel 旅行 / lottery 抽奖 / redeem 连登兑换
@@ -458,6 +461,29 @@ def _token_issued_at(tok):
         return 0
 
 
+# 支持按账号编号的 GitHub Secrets：
+#   WORKBUDDY_REFRESH_TOKEN           兼容旧配置（第 1 个账号）
+#   WORKBUDDY_REFRESH_TOKEN_1 ... _10 每个账号一个 Secret
+ENV_TOKEN_PREFIX = "WORKBUDDY_REFRESH_TOKEN_"
+ENV_TOKEN_SLOTS = ("WORKBUDDY_REFRESH_TOKEN",) + tuple(
+    "%s%d" % (ENV_TOKEN_PREFIX, i) for i in range(1, 11))
+
+
+def _env_token_sources():
+    """返回 [(slot_name, raw_value)]；只包含非空变量。"""
+    out = []
+    for slot in ENV_TOKEN_SLOTS:
+        raw = str(os.environ.get(slot, "") or "").strip()
+        if raw:
+            out.append((slot, raw))
+    return out
+
+
+def _env_raw_tokens():
+    """把全部槽位的凭据拼成多行文本，供解析/诊断复用。"""
+    return "\n".join(raw for _, raw in _env_token_sources())
+
+
 def _parse_env_tokens(raw):
     """解析环境变量：支持换行、@ 或青龙同名变量拼接的 &；每项返回 (手机号, AT, RT)。
 
@@ -498,7 +524,7 @@ def _parse_env_tokens(raw):
 
 
 def _bootstrap_store():
-    """自举：json不存在时从环境变量 WORKBUDDY_REFRESH_TOKEN 生成（唯一变量）"""
+    """自举：令牌池不存在时，从所有 WORKBUDDY_REFRESH_TOKEN[_N] 变量生成。"""
     with _token_store_lock():
         if os.path.exists(REFRESH_STORE):
             try:
@@ -511,11 +537,31 @@ def _bootstrap_store():
                 print("❌ 无法安全读取令牌池，跳过自举: %s" % str(exc)[:80])
                 return
         store = {}
-        for user, at, rt in _parse_env_tokens(os.environ.get("WORKBUDDY_REFRESH_TOKEN", "")):
-            if not (rt or at):      # 只有 AT 也收：能跑到 AT 过期为止（无法续期）
-                continue
-            key = user or (_token_user(at) if at else "acct-%d" % (len(store) + 1))
-            store[key] = {"refresh_token": rt, "access_token": at}
+        identities = {}
+        for slot, raw in _env_token_sources():
+            for user, at, rt in _parse_env_tokens(raw):
+                if not (rt or at):      # 只有 AT 也收：能跑到 AT 过期为止（无法续期）
+                    continue
+                ident = _account_identity(user, at, rt)
+                if ident and ident in identities:
+                    old_key = identities[ident]
+                    old = store.get(old_key) or {}
+                    if rt and (rt == old.get("refresh_token")
+                               or _token_issued_at(rt) >= _token_issued_at(old.get("refresh_token", ""))):
+                        store[old_key] = {"refresh_token": rt,
+                                          "access_token": at or old.get("access_token", ""),
+                                          "slot": slot}
+                    continue
+                key = user or (_token_user(at) if at else "acct-%d" % (len(store) + 1))
+                if key in store:
+                    base = key
+                    suffix = 2
+                    while key in store:
+                        key = "%s-%d" % (base, suffix)
+                        suffix += 1
+                store[key] = {"refresh_token": rt, "access_token": at, "slot": slot}
+                if ident:
+                    identities[ident] = key
         if store:
             _save_refresh_store(store)
             print("📝 已自动生成 wb_refresh_tokens.json（%d 个账号）" % len(store))
@@ -641,12 +687,14 @@ def refresh_all(verbose=True):
                 # 于是「换了 RT 还是失效」——这里显式回退一次（issue #71）。
                 env_rt = ""
                 try:
-                    for eu, eat, ert in _parse_env_tokens(
-                            os.environ.get("WORKBUDDY_REFRESH_TOKEN", "")):
-                        if not ert:
-                            continue
-                        if (eu and eu == user) or (eat and _token_user(eat) == user):
-                            env_rt = ert
+                    for _slot, _raw in _env_token_sources():
+                        for eu, eat, ert in _parse_env_tokens(_raw):
+                            if not ert:
+                                continue
+                            if (eu and eu == user) or (eat and _token_user(eat) == user):
+                                env_rt = ert
+                                break
+                        if env_rt:
                             break
                 except Exception:
                     env_rt = ""
@@ -712,9 +760,9 @@ def _rebuild_token_file(store):
 def auto_refresh():
     """启动前自动续期：距上次刷新超10天(或AT快过期)的账号自动刷新"""
     with _token_store_lock():
-        # 环境变量里的新RT合并进 store（支持随时用变量补充账号）
-        env_rt = os.environ.get("WORKBUDDY_REFRESH_TOKEN", "").strip()
-        if env_rt:
+        # 环境变量里的新RT合并进 store（支持多账号：WORKBUDDY_REFRESH_TOKEN + _1.._10）
+        sources = _env_token_sources()
+        if sources:
             try:
                 store = _load_refresh_store() if os.path.exists(REFRESH_STORE) else {}
             except (OSError, ValueError, TypeError) as exc:
@@ -723,6 +771,7 @@ def auto_refresh():
             if not isinstance(store, dict) or any(not isinstance(ent, dict) for ent in store.values()):
                 print("❌ 令牌池格式错误，跳过环境变量合并")
                 return
+            present_slots = {slot for slot, _ in sources}
             existing_identity = {}
             for key, ent in store.items():
                 ident = _account_identity(
@@ -731,37 +780,53 @@ def auto_refresh():
                     existing_identity.setdefault(ident, key)
             added = 0
             changed = False
-            for user, at, rt in _parse_env_tokens(env_rt):
-                if not (rt or at):
-                    continue
-                ident = _account_identity(user, at, rt)
-                if not ident:
-                    # 没有稳定身份：保留 store 里的现有账号，不用环境变量覆盖
-                    continue
-                if ident in existing_identity:
-                    # 相同稳定身份：重新登录拿到的新 RT 应覆盖旧令牌池。
-                    # 用签发时间判断新旧，避免旧环境变量把已轮换的新 RT 又改回去。
-                    old_key = existing_identity[ident]
-                    ent = store.get(old_key)
-                    if (isinstance(ent, dict) and rt
-                            and rt != ent.get("refresh_token", "")
-                            and _token_issued_at(rt) > _token_issued_at(ent.get("refresh_token", ""))):
-                        ent["refresh_token"] = rt
-                        if at:
-                            ent["access_token"] = at
-                        changed = True
-                    continue
-                key = user or (_token_user(at) if at else "env-%d" % (len(store) + 1))
-                if key in store:       # 同名但不是同一稳定身份：保留旧账号，另起键名
-                    base = key
-                    suffix = 2
-                    while key in store:
-                        key = "%s-%d" % (base, suffix)
-                        suffix += 1
-                store[key] = {"refresh_token": rt or "", "access_token": at or ""}
-                existing_identity[ident] = key
-                added += 1
-                changed = True
+            for slot, raw in sources:
+                for user, at, rt in _parse_env_tokens(raw):
+                    if not (rt or at):
+                        continue
+                    ident = _account_identity(user, at, rt)
+                    if not ident:
+                        # 没有稳定身份：保留 store 里的现有账号，不用环境变量覆盖
+                        continue
+                    if ident in existing_identity:
+                        # 相同稳定身份：重新登录拿到的新 RT 应覆盖旧令牌池。
+                        # 用签发时间判断新旧，避免旧环境变量把已轮换的新 RT 又改回去。
+                        old_key = existing_identity[ident]
+                        ent = store.get(old_key)
+                        if isinstance(ent, dict):
+                            # 记录账号归属的 Secret 槽位（迁移旧池时也会补上）
+                            if ent.get("slot") != slot:
+                                ent["slot"] = slot
+                                changed = True
+                            if (rt and rt != ent.get("refresh_token", "")
+                                    and _token_issued_at(rt) > _token_issued_at(ent.get("refresh_token", ""))):
+                                ent["refresh_token"] = rt
+                                if at:
+                                    ent["access_token"] = at
+                                changed = True
+                        continue
+                    key = user or (_token_user(at) if at else "env-%d" % (len(store) + 1))
+                    if key in store:       # 同名但不是同一稳定身份：保留旧账号，另起键名
+                        base = key
+                        suffix = 2
+                        while key in store:
+                            key = "%s-%d" % (base, suffix)
+                            suffix += 1
+                    store[key] = {"refresh_token": rt or "", "access_token": at or "",
+                                  "slot": slot}
+                    existing_identity[ident] = key
+                    added += 1
+                    changed = True
+            # 编号 Secret 被删除/清空后，同步移除其名下账号（旧单变量槽位不做自动删除，避免误删）
+            removed = 0
+            for key in list(store.keys()):
+                ent = store[key]
+                slot = ent.get("slot")
+                if (isinstance(slot, str) and slot.startswith(ENV_TOKEN_PREFIX)
+                        and slot not in present_slots):
+                    del store[key]
+                    removed += 1
+                    changed = True
             if changed:
                 _save_refresh_store(store)
                 try:
@@ -769,7 +834,9 @@ def auto_refresh():
                 except Exception as exc:
                     print("⚠️ 令牌池已更新，但 AT 文件重建失败: %s" % str(exc)[:80])
                 if added:
-                    print("📝 从 WORKBUDDY_REFRESH_TOKEN 新增 %d 个账号的刷新令牌" % added)
+                    print("📝 从环境变量新增 %d 个账号的刷新令牌" % added)
+                if removed:
+                    print("🧹 已移除 %d 个 Secret 已删除的账号" % removed)
         if not os.path.exists(REFRESH_STORE):
             return
         try:
@@ -938,9 +1005,10 @@ def load_accounts():
                          "refresh_token": v.get("refresh_token", "")}
                         for user, v in store.items()]
                 if accs:
-                    no_at = [a["note"] for a in accs if not a["access_token"]]
+                    no_at = ["账号%d" % (i + 1) for i, a in enumerate(accs)
+                             if not a["access_token"]]
                     if no_at:
-                        print("⚠️ 以下账号无 AT（续期可能失败），仍会尝试执行: %s" % ", ".join(no_at))
+                        print("⚠️ 以下账号无 AT（续期可能失败），仍会尝试执行: %s" % "、".join(no_at))
                     return accs
             except Exception:
                 pass
@@ -952,7 +1020,7 @@ def load_accounts():
             return [{"note": "账号%d" % (i + 1), "access_token": t}
                     for i, t in enumerate(items)]
         print("❌ 未找到可用账号（环境变量与本地令牌文件都没给出凭据）")
-        _raw = os.environ.get("WORKBUDDY_REFRESH_TOKEN", "").strip()
+        _raw = _env_raw_tokens()
         if _raw:
             lines = [x for x in _raw.replace("@", "\n").splitlines() if x.strip()]
             kinds = []
@@ -975,7 +1043,7 @@ def load_accounts():
             print("      青龙用户：确认变量名完全一致、且变量处于「启用」状态；改完直接重跑本任务即可")
             print("      若出现「加密信封」：新版客户端把凭据加了密，无法直接拷贝——请用 workbuddy_login.py")
         else:
-            print("   ℹ️ 未读到 WORKBUDDY_REFRESH_TOKEN：青龙请确认变量名/启用状态；")
+            print("   ℹ️ 未读到 WORKBUDDY_REFRESH_TOKEN 或 _1.._10：青龙请确认变量名/启用状态；")
             print("      GitHub Actions 请确认已加到 Settings → Secrets → Actions（名字大小写一致）")
         print("   📖 获取方式：python workbuddy_login.py（短信登录，直接输出一行可粘贴凭据）")
         # 青龙专属坑（issue #16 实证）：裸 python 调用不注入面板变量
@@ -5100,7 +5168,7 @@ def main():
         print("╚═══════════════════════════════════╝")
         updated = refresh_all()
         if updated:
-            print("✅ 共续期 %d 个账号: %s" % (len(updated), ", ".join(updated.keys())))
+            print("✅ 共续期 %d 个账号" % len(updated))
         else:
             print("⚠️ 无账号续期（检查 wb_refresh_tokens.json 是否存在）")
         print("📄 WORKBUDDY_ACCESS_TOKEN.txt 已同步更新")

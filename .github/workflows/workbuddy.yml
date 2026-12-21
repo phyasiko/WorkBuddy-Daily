@@ -83,8 +83,28 @@ jobs:
         id: config
         env:
           WORKBUDDY_REFRESH_TOKEN: ${{ secrets.WORKBUDDY_REFRESH_TOKEN }}
+          WORKBUDDY_REFRESH_TOKEN_1: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_1 }}
+          WORKBUDDY_REFRESH_TOKEN_2: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_2 }}
+          WORKBUDDY_REFRESH_TOKEN_3: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_3 }}
+          WORKBUDDY_REFRESH_TOKEN_4: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_4 }}
+          WORKBUDDY_REFRESH_TOKEN_5: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_5 }}
+          WORKBUDDY_REFRESH_TOKEN_6: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_6 }}
+          WORKBUDDY_REFRESH_TOKEN_7: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_7 }}
+          WORKBUDDY_REFRESH_TOKEN_8: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_8 }}
+          WORKBUDDY_REFRESH_TOKEN_9: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_9 }}
+          WORKBUDDY_REFRESH_TOKEN_10: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_10 }}
         run: |
-          if [ -n "$WORKBUDDY_REFRESH_TOKEN" ]; then
+          FOUND=0
+          for NAME in WORKBUDDY_REFRESH_TOKEN WORKBUDDY_REFRESH_TOKEN_1 WORKBUDDY_REFRESH_TOKEN_2 \
+                      WORKBUDDY_REFRESH_TOKEN_3 WORKBUDDY_REFRESH_TOKEN_4 WORKBUDDY_REFRESH_TOKEN_5 \
+                      WORKBUDDY_REFRESH_TOKEN_6 WORKBUDDY_REFRESH_TOKEN_7 WORKBUDDY_REFRESH_TOKEN_8 \
+                      WORKBUDDY_REFRESH_TOKEN_9 WORKBUDDY_REFRESH_TOKEN_10; do
+            if [ -n "${!NAME}" ]; then
+              FOUND=1
+              break
+            fi
+          done
+          if [ "$FOUND" = "1" ]; then
             echo "cn=true" >> "$GITHUB_OUTPUT"
           else
             echo "cn=false" >> "$GITHUB_OUTPUT"
@@ -94,6 +114,16 @@ jobs:
         if: steps.config.outputs.cn == 'true'
         env:
           WORKBUDDY_REFRESH_TOKEN: ${{ secrets.WORKBUDDY_REFRESH_TOKEN }}
+          WORKBUDDY_REFRESH_TOKEN_1: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_1 }}
+          WORKBUDDY_REFRESH_TOKEN_2: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_2 }}
+          WORKBUDDY_REFRESH_TOKEN_3: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_3 }}
+          WORKBUDDY_REFRESH_TOKEN_4: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_4 }}
+          WORKBUDDY_REFRESH_TOKEN_5: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_5 }}
+          WORKBUDDY_REFRESH_TOKEN_6: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_6 }}
+          WORKBUDDY_REFRESH_TOKEN_7: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_7 }}
+          WORKBUDDY_REFRESH_TOKEN_8: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_8 }}
+          WORKBUDDY_REFRESH_TOKEN_9: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_9 }}
+          WORKBUDDY_REFRESH_TOKEN_10: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_10 }}
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
           BARK_URL: ${{ secrets.BARK_URL }}
           WXPUSHER_APP_TOKEN: ${{ secrets.WXPUSHER_APP_TOKEN }}
