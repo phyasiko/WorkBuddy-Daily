@@ -224,6 +224,11 @@ TASK_NAME_CN = {
     "first_buddy": "领取Buddy",
 }
 
+# 一次性新手任务完成后不再占据日常通知；体检模式仍展示完整状态。
+ONETIME_TASK_CODES = {"first_buddy"}
+MANUAL_TASK_CODES = {"wb_finder_follow", "wb_wechat_oa_subscribe_task"}
+_TASK_STATE_RANK = {"未解锁": -1, "未接受": 0, "进行中": 1, "已达标待领": 2, "已领奖": 3}
+
 # 等级/徽章任务（客户端只读，脚本不执行，仅用于日志归类与提示）
 LEVEL_TASK_CODES = {
     "first_chat", "skill_installed", "wechat_linked",
@@ -1300,6 +1305,70 @@ def _task_row_needs_action(row):
     return (bool(row) and not row.get("locked")
             and not _task_is_done(row) and not _task_is_ready(row))
 
+
+def _task_progress_of(row):
+    progress = row.get("progress") if isinstance(row, dict) else None
+    if not isinstance(progress, dict):
+        progress = {}
+    return _as_int(progress.get("current")), _as_int(progress.get("target"), 1)
+
+
+def _task_state_of(row):
+    """任务展示态与动作/领奖层共用同一套完成判据。"""
+    if not isinstance(row, dict):
+        return "未接受"
+    if row.get("locked"):
+        return "未解锁"
+    if _task_is_done(row):
+        return "已领奖"
+    if _task_is_ready(row):
+        return "已达标待领"
+    if _task_status_of(row) in ("accepted", "completed"):
+        return "进行中"
+    return "未接受"
+
+
+def _merge_growth_task_rows(rows):
+    """桌面/小程序按 task_code 合并，优先保留更接近完成的真实状态。"""
+    merged = {}
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        code = _task_code_of(row)
+        if not code:
+            continue
+        old = merged.get(code)
+        if old is None or (_TASK_STATE_RANK.get(_task_state_of(row), -1)
+                           > _TASK_STATE_RANK.get(_task_state_of(old), -1)):
+            merged[code] = row
+    return list(merged.values())
+
+
+def _growth_summary(grows):
+    grows = grows or []
+    return {
+        "growth_total": len(grows),
+        "manual": sum(1 for g in grows if g.get("manual")),
+        "want_claim": sum(1 for g in grows if g.get("state") == "已达标待领"),
+        "auto_able": sum(1 for g in grows
+                         if g.get("state") in ("进行中", "未接受") and not g.get("manual")),
+    }
+
+
+def _notification_growth_tasks(report):
+    grows = list((report or {}).get("growth") or [])
+    if AUDIT_ONLY:
+        return grows
+    return [g for g in grows
+            if not (g.get("code") in ONETIME_TASK_CODES and g.get("state") == "已领奖")]
+
+
+def _growth_counts(grows):
+    grows = grows or []
+    done = sum(1 for g in grows if g.get("state") == "已领奖")
+    rest = [g.get("code") for g in grows
+            if g.get("state") != "已领奖" and g.get("code")]
+    return done, len(grows), rest
 
 
 
@@ -2893,15 +2962,17 @@ def t_blindbox(s, uid, nick, log, travel_state=None):
 
 
 def t_buddy_info(s, uid, nick, log):
-    """Buddy 信息"""
+    """Buddy 信息，返回 Buddy 数据供通知展示。"""
     try:
         r = s.get(BASE + "/v2/activity/growth/buddy/info", timeout=20, verify=False).json()
         if r.get("code") == 0:
             b = r.get("data", {}).get("buddy", r.get("data", {}))
             log("   🐱Buddy: %s (%s)%s" % (b.get("name", "?"), b.get("rarity", ""),
                                            ", " + b.get("personality") if b.get("personality") else ""))
+            return b
     except Exception:
         pass
+    return None
 
 
 def _read_travel_status(s, log):
@@ -3025,7 +3096,9 @@ def t_travel_blindbox_cycle(s, uid, nick, log, do_travel=True, do_blindbox=True)
     if do_blindbox:
         t_blindbox(s, uid, nick, log, travel_state=travel_state)
     if do_travel:
-        t_travel_depart(s, uid, nick, log, travel_state=travel_state)
+        departed = t_travel_depart(s, uid, nick, log, travel_state=travel_state)
+        if departed:
+            travel_state = {"state": "traveling", "departed": True}
     return travel_state
 
 
@@ -3588,38 +3661,16 @@ def collect_activity_audit(s, uid, log=None):
               # 已下线活动留档：明确告知「不是没查到，是已结束」
               "retired": ["星巴克协作（2026-11-16 结束）", "记者节福利（2026-11-30 结束）"]}
 
-    try:
-        rr = s.get(BASE + "/v2/activity/growth/tasks", timeout=25, verify=False)
-        gj = _json_or_empty(rr)
-        grows = ((gj.get("data") or {}).get("tasks") or []) if isinstance(gj, dict) else []
-    except Exception:
-        grows = []
-    for t in grows:
-        if not isinstance(t, dict):
-            continue
+    rows = []
+    for headers in (None, MP_HEADER):
+        rows.extend(_growth_task_rows(s, headers=headers))
+    for t in _merge_growth_task_rows(rows):
         code = _task_code_of(t)
-        if not code:
-            continue
-        pr = t.get("progress") or {}
-        if isinstance(pr, dict):
-            cur, target = pr.get("current") or 0, pr.get("target") or 1
-        else:
-            cur, target = 0, 1
-        accept = str(t.get("accept_status") or "")
-        if accept == "claimed":
-            state = "已领奖"
-        elif accept == "accepted" and (cur or 0) >= (target or 1):
-            state = "已达标待领"
-        elif accept == "accepted":
-            state = "进行中"
-        else:
-            state = "未接受"
-        if t.get("locked"):
-            state = "未解锁"
+        cur, target = _task_progress_of(t)
         report["growth"].append({
             "code": code, "title": t.get("title") or code,
-            "cur": cur, "target": target, "state": state,
-            "manual": code == "wb_finder_follow",
+            "cur": cur, "target": target, "state": _task_state_of(t),
+            "manual": code in MANUAL_TASK_CODES,
             "valid_end": str(t.get("valid_end") or "")[:10]})
 
     try:
@@ -3635,19 +3686,12 @@ def collect_activity_audit(s, uid, log=None):
     except Exception:
         pass
 
-    manual = sum(1 for g in report["growth"] if g.get("manual"))
-    pending_claim = sum(1 for g in report["growth"] if g["state"] == "已达标待领")
-    report["summary"] = {
-        "growth_total": len(report["growth"]),
-        "manual": manual,
-        "want_claim": pending_claim,
-        "auto_able": sum(1 for g in report["growth"]
-                         if g["state"] in ("进行中", "未接受") and not g.get("manual")),
-    }
+    report["summary"] = _growth_summary(report["growth"])
     if log:
         ck = report["checkin"].get("today_checked_in")
         log("   🩺 活动体检: 成长任务%d项（自动可做%d · 需人工%d · 待领%d）· 今日签到%s" % (
-            len(report["growth"]), report["summary"]["auto_able"], manual, pending_claim,
+            report["summary"]["growth_total"], report["summary"]["auto_able"],
+            report["summary"]["manual"], report["summary"]["want_claim"],
             "✅已签" if ck else ("未签" if ck is False else "?")))
     return report
 
@@ -3660,7 +3704,8 @@ def build_activity_audit_text(report, note=""):
     if not report:
         return []
     lines = []
-    sm = report.get("summary") or {}
+    grows = _notification_growth_tasks(report)
+    sm = _growth_summary(grows)
     lines.append("🩺 活动体检")
     lines.append("   成长中心下发 %d 项 ｜ 自动可做 %d ｜ 需人工 %d ｜ 待领奖 %d" % (
         sm.get("growth_total", 0), sm.get("auto_able", 0),
@@ -3687,7 +3732,6 @@ def build_activity_audit_text(report, note=""):
             st, ("（" + "，".join(extra) + "）") if extra else ""))
 
     lines.append("   ── 成长中心任务 ──")
-    grows = report.get("growth") or []
     if not grows:
         lines.append("      （当前无任务下发）")
     for g in grows:
@@ -4381,12 +4425,13 @@ def run_account(idx, acc):
     # 否则今天任务发的能量要等到下一轮才可见（盲盒会误报能量不足）。
     claim_ready_tasks(s, log)
     _run("徽章", ["badges"], lambda: t_badges(s, uid, nick, log))
-    _run("Buddy 信息", ["buddy_info"], lambda: t_buddy_info(s, uid, nick, log))
+    summary["buddy"] = _run(
+        "Buddy 信息", ["buddy_info"], lambda: t_buddy_info(s, uid, nick, log)) or {}
     if want("travel") or want("blindbox"):
         try:
-            t_travel_blindbox_cycle(
+            summary["travel_state"] = t_travel_blindbox_cycle(
                 s, uid, nick, log,
-                do_travel=want("travel"), do_blindbox=want("blindbox"))
+                do_travel=want("travel"), do_blindbox=want("blindbox")) or {}
         except Exception as e:
             log("   ⚠️旅行/盲盒异常: %s" % str(e)[:80])
         if REPORT_GAP > 0:
@@ -4493,6 +4538,31 @@ def run_account(idx, acc):
 
 
 # ---------- 推送摘要（精简版，避免超长截断） ----------
+def _buddy_status_line(sm):
+    buddy = sm.get("buddy") or {}
+    travel = sm.get("travel_state") or {}
+    name = str(buddy.get("name") or "").strip()
+    state = str(travel.get("state") or "").strip().lower()
+    if travel.get("departed") or state == "traveling":
+        travel_text = "旅行中"
+    elif state == "idle" and travel.get("daily_limit_reached"):
+        travel_text = "今日已派"
+    elif state == "idle":
+        travel_text = "待派"
+    elif state == "no_buddy":
+        travel_text = "未领取"
+    else:
+        travel_text = ""
+    if not name and not travel_text:
+        return ""
+    parts = []
+    if name:
+        parts.append("🐱 " + name)
+    if travel_text:
+        parts.append("🐾 " + travel_text)
+    return " · ".join(parts)
+
+
 def build_summary(summaries):
     """每个账号详细中文报告 + 总计统计"""
     summaries.sort(key=lambda x: x.get("idx", 0))
@@ -4503,8 +4573,14 @@ def build_summary(summaries):
 
     for sm in summaries:
         idx = sm.get("idx", 0)
-        done = sm.get("done", 0)
-        total = sm.get("total", 0)
+        audit = sm.get("activity_audit") or {}
+        display_grows = _notification_growth_tasks(audit)
+        if "growth" in audit:
+            done, total, rest = _growth_counts(display_grows)
+        else:
+            done = sm.get("done", 0)
+            total = sm.get("total", 0)
+            rest = sm.get("rest") or []
         total_done += done
         total_tasks += total
         credits = sm.get("credits", "")
@@ -4518,7 +4594,6 @@ def build_summary(summaries):
             "%s%d" % (label, source_counts[key])
             for key, label in source_labels if key in source_counts
         )
-        rest = sm.get("rest") or []
         # 翻译任务代码为中文
         rest_cn = [task_cn(r) for r in rest]
 
@@ -4537,6 +4612,9 @@ def build_summary(summaries):
         lines.append("   📊 %s" % (usage if usage else "暂无数据"))
         lines.append("   🌱 等级%s | 签到连签%s天 | 活跃连签%s天 | 能量%s"
                      % (level, sm.get("checkin_streak", "?"), streak, energy))
+        buddy_line = _buddy_status_line(sm)
+        if buddy_line:
+            lines.append("   " + buddy_line)
         if source_text:
             lines.append("   🧭 任务行: %s" % source_text)
         ops_done = sm.get("ops_done") or []
@@ -4711,8 +4789,13 @@ def build_bark_summary(summaries):
 
     for account_no, sm in enumerate(ordered):
         idx = sm.get("idx", account_no + 1)
-        done = sm.get("done", 0) or 0
-        total = sm.get("total", 0) or 0
+        audit = sm.get("activity_audit") or {}
+        grows = _notification_growth_tasks(audit)
+        if "growth" in audit:
+            done, total, _ = _growth_counts(grows)
+        else:
+            done = sm.get("done", 0) or 0
+            total = sm.get("total", 0) or 0
         total_done += done
         total_tasks += total
         blocks = []
@@ -4759,11 +4842,12 @@ def build_bark_summary(summaries):
             metrics.append("活跃连签 %s 天" % streak_active)
         if metrics:
             status.append("🏅 " + " · ".join(metrics))
+        buddy_line = _buddy_status_line(sm)
+        if buddy_line:
+            status.append(buddy_line)
         blocks.append(status)
 
         # 块 2：成长任务（待办在前，已领奖在后；每项单独一行）
-        audit = sm.get("activity_audit") or {}
-        grows = audit.get("growth") or []
         growth = []
         if grows:
             if total:
