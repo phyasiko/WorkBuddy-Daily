@@ -182,15 +182,20 @@ class TestGlobalCheckin(unittest.TestCase):
         self.assertEqual([r[2] for r in rows], ["RT1", "RT2", "RT3"])
         multi = '{\n  "uid": "u4",\n  "accessToken": "AT4",\n  "refreshToken": "RT4"\n}'
         self.assertEqual(g._parse_tokens(multi), [("u4", "AT4", "RT4", "")])
+        at = "A" * 40
+        rt = "R" * 40
+        self.assertEqual(g._parse_tokens(at + ":" + rt), [("", at, rt, "")])
 
     def test_warn_unparsed_secrets_shows_no_value(self):
-        with patch.dict(os.environ, {"WORKBUDDY_GLOBAL_TOKEN_2": "BADVALUE123456789"}, clear=False):
+        with patch.dict(os.environ, {"WORKBUDDY_GLOBAL_TOKEN_2": "u1:BADVALUE123456789"}, clear=False):
             buf = io.StringIO()
             with redirect_stdout(buf):
                 g._warn_unparsed_secrets()
         out = buf.getvalue()
         self.assertIn("WORKBUDDY_GLOBAL_TOKEN_2", out)
+        self.assertIn("冒号分段=2", out)
         self.assertNotIn("BADVALUE123456789", out)
+        self.assertNotIn("u1:BADVALUE", out)
 
     def test_pool_save_load_and_encryption_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:

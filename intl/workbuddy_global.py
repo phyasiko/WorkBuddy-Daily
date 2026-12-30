@@ -209,11 +209,18 @@ def _parse_tokens(raw):
             except Exception:
                 continue
         parts = s.split(":")
-        if len(parts) >= 3 and parts[1].strip() and parts[2].strip():
-            at = parts[1].strip()
+        parts = [p.strip() for p in parts]
+        if len(parts) >= 3 and parts[1] and parts[2]:
+            at = parts[1]
             if at.lower().startswith("bearer "):
                 at = at[7:].strip()
-            rows.append((parts[0].strip(), at, ":".join(parts[2:]).strip(), ""))
+            rows.append((parts[0], at, ":".join(parts[2:]), ""))
+        elif len(parts) == 2 and len(parts[0]) > 20 and len(parts[1]) > 20:
+            # 兼容漏填 uid 的 AT:RT 两段写法（uid 在接口中可选）
+            at = parts[0]
+            if at.lower().startswith("bearer "):
+                at = at[7:].strip()
+            rows.append(("", at, parts[1], ""))
     return rows
 
 
@@ -244,15 +251,17 @@ def _collect_env_tokens():
 
 
 def _warn_unparsed_secrets():
-    """仅输出结构统计帮助定位格式问题，绝不输出任何凭据内容。"""
+    """仅输出行数/分段数/各段长度，绝不输出任何凭据字符。"""
     for name in _secret_names():
         v = os.environ.get(name, "").strip()
         if not v:
             continue
-        print("::warning::%s 已配置但未识别账号（行数=%d，含冒号=%s，含花括号=%s）；"
+        s = re.sub(r"^[A-Za-z_][A-Za-z0-9_]*\s*=\s*", "", v).replace("：", ":")
+        parts = s.split(":")
+        lens = ",".join(str(len(p.strip())) for p in parts)
+        print("::warning::%s 已配置但未识别账号（行数=%d，冒号分段=%d，各段长度=%s）；"
               "请确认格式为 uid:AT:RT 或单行 JSON" % (
-                  name, len(v.splitlines()), ":" in v or "：" in v, "{" in v),
-              flush=True)
+                  name, len(v.splitlines()), len(parts), lens), flush=True)
 
 
 def _load_pool():
