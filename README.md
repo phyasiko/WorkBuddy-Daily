@@ -24,7 +24,7 @@
 | `WORKBUDDY_REFRESH_TOKEN` / `_2` … `_10` | 国内版账号（必填第 1 个），格式 `手机号:AT:RT` 或 JSON |
 | `WORKBUDDY_STORE_KEY` | 国内与国际版令牌池共用的 AES-256 加密密钥，保持不变；更换后旧密文自动从 Secrets 重建 |
 | `WORKBUDDY_GLOBAL_TOKEN`（或 `_1`）、`_2` … `_10` | 国际版账号（可选），一个账号一个 Secret，格式 `uid:AT:RT`，Google 与 GitHub 登录均适用 |
-| `BARK_URL` | 可选，唯一通知渠道（Bark，iOS），如 `https://api.day.app/xxxxxxxx`；未配置则不推送；另可用 `WORKBUDDY_NOTIFY=always/fail/0` 控制推送策略 |
+| `BARK_URL` | 唯一通知渠道 Bark ，如 `https://api.day.app/xxxxxxxx`；未配置则不推送；另可用 `WORKBUDDY_NOTIFY=always/fail/0` 控制推送策略 |
 
 ### 2. 获取令牌
 
