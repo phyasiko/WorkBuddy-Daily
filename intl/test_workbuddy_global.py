@@ -170,6 +170,28 @@ class TestGlobalCheckin(unittest.TestCase):
         self.assertNotIn("RT_SECRET_VALUE", out)
         self.assertIn("签到成功", out)
 
+    def test_parse_tokens_tolerant_formats(self):
+        raw = (
+            'WORKBUDDY_GLOBAL_TOKEN=u1:AT1:RT1\n'
+            'u2：Bearer AT2：RT2\n'
+            '{"uid":"u3","accessToken":"AT3","refreshToken":"RT3"}\n'
+        )
+        rows = g._parse_tokens(raw)
+        self.assertEqual([r[0] for r in rows], ["u1", "u2", "u3"])
+        self.assertEqual([r[1] for r in rows], ["AT1", "AT2", "AT3"])
+        self.assertEqual([r[2] for r in rows], ["RT1", "RT2", "RT3"])
+        multi = '{\n  "uid": "u4",\n  "accessToken": "AT4",\n  "refreshToken": "RT4"\n}'
+        self.assertEqual(g._parse_tokens(multi), [("u4", "AT4", "RT4", "")])
+
+    def test_warn_unparsed_secrets_shows_no_value(self):
+        with patch.dict(os.environ, {"WORKBUDDY_GLOBAL_TOKEN_2": "BADVALUE123456789"}, clear=False):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                g._warn_unparsed_secrets()
+        out = buf.getvalue()
+        self.assertIn("WORKBUDDY_GLOBAL_TOKEN_2", out)
+        self.assertNotIn("BADVALUE123456789", out)
+
     def test_pool_save_load_and_encryption_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:
             plain = os.path.join(d, "wb_intl_tokens.json")

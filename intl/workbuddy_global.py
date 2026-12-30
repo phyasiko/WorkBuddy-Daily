@@ -11,6 +11,7 @@
 
 import json
 import os
+import re
 import sys
 import time
 
@@ -160,44 +161,77 @@ def _credits(uid, at, rt):
     return round(total, 2) if total else None
 
 
+def _parse_obj(d):
+    """从 JSON 对象提取 (uid, at, rt, provider)；字段缺失返回 None。"""
+    if not isinstance(d, dict):
+        return None
+    uid = str(d.get("uid") or d.get("userId") or d.get("user_id") or "")
+    at = str(d.get("access_token") or d.get("accessToken") or "")
+    rt = str(d.get("refresh_token") or d.get("refreshToken") or "")
+    prov = str(d.get("provider") or "")
+    at = at.strip()
+    if at.lower().startswith("bearer "):
+        at = at[7:].strip()
+    return (uid.strip(), at, rt.strip(), prov.strip()) if at and rt else None
+
+
 def _parse_tokens(raw):
+    """解析 uid:AT:RT 或 JSON；兼容 Secret 名前缀、全角冒号、多行 JSON。"""
     rows = []
-    for line in (raw or "").splitlines():
-        s = line.strip()
+    text = (raw or "").strip()
+    if not text:
+        return rows
+    # 整段 JSON（含格式化多行）
+    if text.startswith(("{", "[")):
+        try:
+            obj = json.loads(text)
+            items = obj if isinstance(obj, list) else [obj]
+            for d in items:
+                row = _parse_obj(d)
+                if row:
+                    rows.append(row)
+            return rows
+        except Exception:
+            pass
+    for line in text.splitlines():
+        s = line.strip().strip('"').strip("'").strip()
         if not s:
             continue
+        # 兼容把 Secret 名一起复制进值的情况，如 WORKBUDDY_GLOBAL_TOKEN=uid:AT:RT
+        s = re.sub(r"^[A-Za-z_][A-Za-z0-9_]*\s*=\s*", "", s).strip()
+        s = s.replace("：", ":")
         if s.startswith("{"):
             try:
-                d = json.loads(s)
-                uid = str(d.get("uid") or d.get("userId") or d.get("user_id") or "")
-                at = str(d.get("access_token") or d.get("accessToken") or "")
-                rt = str(d.get("refresh_token") or d.get("refreshToken") or "")
-                prov = str(d.get("provider") or "")
-                if at and rt:
-                    rows.append((uid, at, rt, prov))
+                row = _parse_obj(json.loads(s))
+                if row:
+                    rows.append(row)
                 continue
             except Exception:
                 continue
         parts = s.split(":")
-        if len(parts) >= 3 and parts[1] and parts[2]:
-            rows.append((parts[0], parts[1], ":".join(parts[2:]), ""))
+        if len(parts) >= 3 and parts[1].strip() and parts[2].strip():
+            at = parts[1].strip()
+            if at.lower().startswith("bearer "):
+                at = at[7:].strip()
+            rows.append((parts[0].strip(), at, ":".join(parts[2:]).strip(), ""))
     return rows
+
+
+def _secret_names():
+    return ["WORKBUDDY_GLOBAL_TOKEN_%d" % i for i in range(1, 11)] + [
+        "WORKBUDDY_GLOBAL_TOKEN"]
 
 
 def _collect_env_tokens():
     """按 Secret 编号收集国际版账号并去重；兼容单 Secret 多行旧格式。"""
-    names = ["WORKBUDDY_GLOBAL_TOKEN_1"] + [
-        "WORKBUDDY_GLOBAL_TOKEN_%d" % i for i in range(2, 11)]
     rows = []
     slot = 0
-    for name in names:
+    for name in _secret_names():
         parsed = _parse_tokens(os.environ.get(name, ""))
         if parsed:
             slot += 1
         for uid, at, rt, prov in parsed:
             rows.append((uid, at, rt, prov or ("google" if slot == 1 else "github")))
-    for uid, at, rt, prov in _parse_tokens(os.environ.get("WORKBUDDY_GLOBAL_TOKEN", "")):
-        rows.append((uid, at, rt, prov))
     seen, out = set(), []
     for uid, at, rt, prov in rows:
         key = uid or at[:24]
@@ -207,6 +241,18 @@ def _collect_env_tokens():
         out.append({"uid": uid, "access_token": at, "refresh_token": rt,
                     "provider": prov})
     return out
+
+
+def _warn_unparsed_secrets():
+    """仅输出结构统计帮助定位格式问题，绝不输出任何凭据内容。"""
+    for name in _secret_names():
+        v = os.environ.get(name, "").strip()
+        if not v:
+            continue
+        print("::warning::%s 已配置但未识别账号（行数=%d，含冒号=%s，含花括号=%s）；"
+              "请确认格式为 uid:AT:RT 或单行 JSON" % (
+                  name, len(v.splitlines()), ":" in v or "：" in v, "{" in v),
+              flush=True)
 
 
 def _load_pool():
@@ -300,6 +346,7 @@ def main():
     accounts = _merge_accounts(_collect_env_tokens(), _load_pool())
     if not accounts:
         print("ℹ️ 未配置 WORKBUDDY_GLOBAL_TOKEN，跳过国际版签到。")
+        _warn_unparsed_secrets()
         return 0
     audit_only = os.environ.get("WORKBUDDY_GLOBAL_AUDIT_ONLY", "").strip().lower() in (
         "1", "true", "yes")
