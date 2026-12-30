@@ -9,6 +9,7 @@
 所有请求 30 秒超时；最多一次 401 自动刷新；日志与推送不输出任何凭据。
 """
 
+import hashlib
 import json
 import os
 import re
@@ -256,8 +257,11 @@ def _diagnose_secrets():
         v = os.environ.get(name, "").strip()
         if not v:
             continue
-        if _parse_tokens(v):
-            print("🔎 %s 已识别" % name, flush=True)
+        rows = _parse_tokens(v)
+        if rows:
+            for uid, at, _, _ in rows:
+                fp = hashlib.sha256((uid or at[:24]).encode("utf-8")).hexdigest()[:6]
+                print("🔎 %s 已识别（账号指纹 %s）" % (name, fp), flush=True)
             continue
         s = re.sub(r"^[A-Za-z_][A-Za-z0-9_]*\s*=\s*", "", v).replace("：", ":")
         parts = s.split(":")
