@@ -7,6 +7,7 @@
 """
 
 import argparse
+import base64
 import hashlib
 import json
 import sys
@@ -59,6 +60,20 @@ PROVIDER_KEYS = ("provider", "loginProvider", "login_provider", "authProvider",
                  "auth_provider", "oauthProvider", "oauth_provider", "identityProvider",
                  "loginType", "login_type", "authType", "auth_type", "thirdParty",
                  "third_party", "channel")
+
+
+def _jwt_sub(token):
+    """从 JWT 载荷提取 sub 作为 uid；只用于本地拼接，不校验签名、不输出内容。"""
+    try:
+        parts = str(token or "").split(".")
+        if len(parts) < 2:
+            return ""
+        seg = parts[1]
+        seg += "=" * (-len(seg) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(seg).decode("utf-8"))
+        return str(payload.get("sub") or "")
+    except Exception:
+        return ""
 
 
 def _detect_provider(*objs):
@@ -145,7 +160,7 @@ def main():
     rt = _field(token_data, "refresh_token", "refreshToken")
     _, acc = _get("/v2/plugin/login/account", {"state": state})
     ad = acc.get("data") if isinstance(acc.get("data"), dict) else acc
-    uid = str(_field(ad, "uid", "userId", "user_id", "id") or "")
+    uid = str(_field(ad, "uid", "userId", "user_id", "id") or "") or _jwt_sub(at)
 
     actual = _detect_provider(data, token_data, ad)
     if actual and actual != provider:
@@ -163,16 +178,16 @@ def main():
         st, res = _post("/v2/billing/meter/checkin-activity-status", {}, headers=h)
         print("只读签到状态校验：HTTP %d" % st)
 
-    value = "%s:%s:%s" % (uid, at, rt)
+    value = ("%s:%s:%s" % (uid, at, rt)) if uid else ("%s:%s" % (at, rt))
     color = (GREEN, RESET) if sys.stdout.isatty() else ("", "")
     print("\n✅ %s登录成功（身份指纹 %s）" % (label, fp))
     if not actual:
         print("服务端未返回登录方式字段，请用身份指纹核对两次登录是否为不同账号。")
     print("\n填入 Actions Secret：")
-    print(secret_name)
+    print("%s%s%s" % (color[0], secret_name, color[1]))
     print("\n请复制下面绿色整行（含最前面的账号ID，三段缺一不可）：")
     print("%s%s%s" % (color[0], value, color[1]))
-    print("\n注意：绿色这一行含明文凭据，仅在本机终端显示，不要发到聊天或保存到文件。")
+    print("\n注意：绿色内容含明文凭据，仅在本机终端显示，不要发到聊天或保存到文件。")
     return 0
 
 

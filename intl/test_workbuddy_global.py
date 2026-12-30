@@ -1,5 +1,6 @@
 """国际版签到脚本的行为回归测试（全部 mock，不访问网络、不写仓库文件）。"""
 
+import base64
 import io
 import json
 import os
@@ -230,6 +231,40 @@ class TestGlobalCheckin(unittest.TestCase):
         out = buf.getvalue()
         self.assertIn("与本次选择的「Google 账号」不符", out)
         self.assertNotIn("AT_FAKE", out)
+
+    def test_parse_tokens_handles_empty_uid_prefix(self):
+        at, rt = "AT_" + "A" * 40, "RT_" + "R" * 40
+        rows = g._parse_tokens(":" + at + ":" + rt)
+        self.assertEqual(rows, [("", at, rt, "")])
+
+    def test_jwt_sub_extracts_uid(self):
+        seg = base64.urlsafe_b64encode(
+            json.dumps({"sub": "u_from_jwt"}).encode("utf-8")).decode("ascii").rstrip("=")
+        self.assertEqual(gl._jwt_sub("hdr." + seg + ".sig"), "u_from_jwt")
+        self.assertEqual(gl._jwt_sub("not-a-jwt"), "")
+
+    def test_login_output_greens_secret_and_uses_jwt_uid(self):
+        class TTYStringIO(io.StringIO):
+            def isatty(self):
+                return True
+
+        seg = base64.urlsafe_b64encode(
+            json.dumps({"sub": "u_from_jwt"}).encode("utf-8")).decode("ascii").rstrip("=")
+        fake_at = "hdr." + seg + ".sig"
+        buf = TTYStringIO()
+        with patch.object(gl, "_post", side_effect=[
+                (200, {"code": 0, "data": {"state": "S", "authUrl": "https://example.invalid/login"}}),
+                (200, {"code": 0})]), \
+             patch.object(gl, "_get", side_effect=[
+                (200, {"code": 0, "data": {"access_token": fake_at, "refresh_token": "RT_FAKE"}}),
+                (200, {"code": 0, "data": {}})]), \
+             patch.object(sys, "argv", ["x", "--provider", "github"]), \
+             patch("sys.stdout", buf):
+            self.assertEqual(gl.main(), 0)
+        out = buf.getvalue()
+        self.assertIn("\033[32mWORKBUDDY_GLOBAL_TOKEN_2\033[0m", out)
+        self.assertIn("\033[32mu_from_jwt:" + fake_at + ":RT_FAKE\033[0m", out)
+        self.assertNotIn("\033[32m:", out)
 
     def test_pool_save_load_and_encryption_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:
