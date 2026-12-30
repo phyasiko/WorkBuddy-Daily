@@ -80,35 +80,54 @@ class NotificationTests(unittest.TestCase):
         }
 
     @patch.object(wb, "AUDIT_ONLY", False)
-    def test_daily_notification_hides_claimed_first_buddy(self):
-        text = wb.build_bark_summary([self._summary()])
-        self.assertNotIn("领取 Buddy", text)
-        self.assertNotIn("领取一只 Buddy", text)
-        self.assertIn("关注公众号 / 视频号", text)
-        self.assertIn("雷达喵", text)
-        self.assertIn("今日已派", text)
-        self.assertIn("成长任务 1/2", text)
+    def test_daily_notification_hides_all_onetime_tasks(self):
+        sm = self._summary()
+        sm["ops_skip"] = ["抽奖: 无次数", "盲盒: 能量不足"]
+        text = wb.build_bark_summary([sm])
+        for hidden in ("领取 Buddy", "领取一只 Buddy", "关注公众号 / 视频号",
+                       "体验发现应用", "当前无下发", "本轮跳过", "需人工"):
+            self.assertNotIn(hidden, text)
+        for kept in ("今日已签到", "积分 109", "雷达喵", "今日已派"):
+            self.assertIn(kept, text)
 
     @patch.object(wb, "AUDIT_ONLY", True)
-    def test_audit_notification_keeps_first_buddy(self):
+    def test_audit_notification_keeps_full_task_list(self):
         text = wb.build_bark_summary([self._summary()])
         self.assertIn("领取 Buddy", text)
+        self.assertIn("关注公众号 / 视频号", text)
         self.assertIn("成长任务 2/3", text)
 
     @patch.object(wb, "AUDIT_ONLY", False)
-    def test_summary_counts_match_visible_rows(self):
-        text = wb.build_summary([self._summary()])
-        self.assertNotIn("领取Buddy", text)
-        self.assertIn("成长任务完成 1/2 项", text)
+    def test_summary_is_concise_and_filtered(self):
+        sm = self._summary()
+        sm["ops_skip"] = ["抽奖: 无次数"]
+        sm["source_counts"] = {"desktop": 3, "mp": 3}
+        sm["streak"] = "0"
+        text = wb.build_summary([sm])
+        for hidden in ("领取Buddy", "关注公众号", "体验发现应用",
+                       "🧭 任务行", "本轮跳过", "活跃连签=0 属正常", "成长任务完成"):
+            self.assertNotIn(hidden, text)
         self.assertIn("雷达喵", text)
         self.assertIn("今日已派", text)
 
     @patch.object(wb, "AUDIT_ONLY", False)
-    def test_only_claimed_first_buddy_becomes_zero_visible_tasks(self):
+    def test_real_pending_task_is_shown(self):
+        sm = self._summary()
+        sm["activity_audit"]["growth"] = [
+            {"code": "future_task", "title": "新上线任务",
+             "cur": 0, "target": 1, "state": "进行中", "manual": False},
+        ]
+        text = wb.build_bark_summary([sm])
+        self.assertIn("🎯 待办 1/1", text)
+        self.assertIn("新上线任务", text)
+
+    @patch.object(wb, "AUDIT_ONLY", False)
+    def test_only_onetime_tasks_produce_no_growth_block(self):
         sm = self._summary()
         sm["activity_audit"]["growth"] = [sm["activity_audit"]["growth"][-1]]
         text = wb.build_bark_summary([sm])
-        self.assertIn("成长任务：当前无下发", text)
+        self.assertNotIn("🎯", text)
+        self.assertNotIn("当前无下发", text)
         self.assertNotIn("领取 Buddy", text)
 
 
