@@ -250,11 +250,14 @@ def _collect_env_tokens():
     return out
 
 
-def _warn_unparsed_secrets():
-    """仅输出行数/分段数/各段长度，绝不输出任何凭据字符。"""
+def _diagnose_secrets():
+    """逐 Secret 输出识别结果；仅报告行数/分段数/各段长度，绝不输出凭据字符。"""
     for name in _secret_names():
         v = os.environ.get(name, "").strip()
         if not v:
+            continue
+        if _parse_tokens(v):
+            print("🔎 %s 已识别" % name, flush=True)
             continue
         s = re.sub(r"^[A-Za-z_][A-Za-z0-9_]*\s*=\s*", "", v).replace("：", ":")
         parts = s.split(":")
@@ -352,10 +355,10 @@ def run_account(idx, uid, at, rt, audit_only=False, fallback=None):
 
 
 def main():
+    _diagnose_secrets()
     accounts = _merge_accounts(_collect_env_tokens(), _load_pool())
     if not accounts:
         print("ℹ️ 未配置 WORKBUDDY_GLOBAL_TOKEN，跳过国际版签到。")
-        _warn_unparsed_secrets()
         return 0
     audit_only = os.environ.get("WORKBUDDY_GLOBAL_AUDIT_ONLY", "").strip().lower() in (
         "1", "true", "yes")
