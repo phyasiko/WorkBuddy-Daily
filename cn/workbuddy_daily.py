@@ -127,6 +127,7 @@ import re, json, math, time, uuid, base64, hashlib, hmac, threading, datetime
 from contextlib import contextmanager
 import errno
 import requests
+from wb_common import DIVIDER
 
 
 class TransientError(RuntimeError):
@@ -4734,23 +4735,32 @@ def _bark_expiry_items(expiry):
     return items
 
 
+def _bark_expiry_line(raw):
+    """把 credits_expiry 的一段转成「积分 MM-DD 到期 · N 分（X 天后）」。"""
+    s = re.sub(r"^[⏰⚠️\s]+", "", str(raw or "").strip())
+    m = re.search(
+        r"(\d{1,2}-\d{1,2})\s*(月包清零|到期)\s*([\d,]+(?:\.\d+)?)\s*分"
+        r"(?:\s*（([^）]+)）)?", s)
+    if m:
+        date, tag, amount, when = m.groups()
+        label = ("月包 %s 清零" if tag == "月包清零" else "积分 %s 到期") % date
+        text = "%s · %s 分" % (label, amount)
+        return text + ("（%s）" % when if when else "")
+    return s
+
+
 def build_bark_title(summaries):
-    """Bark 通知标题：只给最关键的结论。"""
-    if len(summaries) == 1:
-        sm = summaries[0]
-        if sm.get("checked_in") is True:
-            streak = sm.get("checkin_streak")
-            return "🌱 WorkBuddy · 已签到%s" % (
-                " · 连签 %s 天" % streak if streak not in (None, "", "?") else "")
-        if sm.get("checked_in") is False:
-            return "⚠️ WorkBuddy · 未确认签到"
-    return "🌱 WorkBuddy · 签到报告"
+    """Bark 通知标题：固定国旗标识，与国际版对称。"""
+    return "🌏 WorkBuddy 国内版"
 
 
 def build_bark_subtitle(summaries):
     """Bark 通知副标题：积分 / 成长任务 / 时间。"""
     if len(summaries) != 1:
-        return "%d 个账号 · %s" % (len(summaries), time.strftime("%m-%d %H:%M"))
+        vals = [x.get("credits_after") for x in summaries
+                if isinstance(x.get("credits_after"), (int, float))]
+        part = ("积分合计 %s · " % _clean_num(sum(vals))) if vals else ""
+        return "%s%d 个账号 · %s" % (part, len(summaries), time.strftime("%m-%d %H:%M"))
     sm = summaries[0]
     parts = []
     after = sm.get("credits_after")
@@ -4768,15 +4778,9 @@ def build_bark_subtitle(summaries):
 
 
 def build_bark_summary(summaries):
-    """Bark 纯文本报告：分块 + 空行 + 短行，手机一屏内清晰可读。
-
-    版式约定：每行宽度控制在约 23 个汉字以内，只在块内短语边界换行，
-    避免 iOS 通知正文自动折行时把「体验」这类词拆开。
-    """
+    """Bark 纯文本报告：与国际版同构，账号块 + 虚线分隔，手机一屏可读。"""
     ordered = sorted(summaries, key=lambda x: x.get("idx", 0))
-    multi = len(ordered) > 1
-    out = []
-    total_done = total_tasks = 0
+    blocks = []
 
     for account_no, sm in enumerate(ordered):
         idx = sm.get("idx", account_no + 1)
@@ -4787,104 +4791,75 @@ def build_bark_summary(summaries):
         else:
             done = sm.get("done", 0) or 0
             total = sm.get("total", 0) or 0
-        total_done += done
-        total_tasks += total
-        blocks = []
-        if multi:
-            blocks.append(["━━ 账号 %d ━━" % idx])
 
-        # 块 1：今日状态
-        status = []
-        streak = sm.get("checkin_streak")
-        streak_txt = ("，连签 %s 天" % streak
-                      if str(streak) not in ("", "None", "?", "0", "0.0") else "")
-        if sm.get("checked_in") is True:
-            status.append("✅ 今日已签到%s" % streak_txt)
+        # 行 1：签到结论 · 连签 · 积分（本轮增量）
+        if AUDIT_ONLY:
+            head = "未签到（体检模式）" if sm.get("checked_in") is not True else "已签到"
+        elif sm.get("checked_in") is True:
+            head = "已签到"
         elif sm.get("checked_in") is False:
-            status.append("⚠️ 今日未确认签到%s" % streak_txt)
+            head = "未确认签到"
         else:
-            status.append("ℹ️ 签到状态未知%s" % streak_txt)
-
-        before = sm.get("credits_before")
-        after = sm.get("credits_after")
-        if isinstance(before, (int, float)) and isinstance(after, (int, float)):
-            delta = float(after) - float(before)
-            if delta > 0:
-                dtext = "（本轮 +%s）" % _clean_num(delta)
-            elif delta < 0:
-                dtext = "（本轮 -%s）" % _clean_num(abs(delta))
-            else:
-                dtext = ""
-            status.append("💰 积分 %s%s" % (_clean_num(after), dtext))
+            head = "签到状态未知"
+        streak = sm.get("checkin_streak")
+        if not AUDIT_ONLY and str(streak) not in ("", "None", "?", "0", "0.0"):
+            head += " · 连签 %s 天" % streak
+        before, after = sm.get("credits_before"), sm.get("credits_after")
+        if isinstance(after, (int, float)):
+            credit_txt = _clean_num(after)
+            if isinstance(before, (int, float)) and float(after) - float(before) > 0:
+                credit_txt += " (+%s)" % _clean_num(float(after) - float(before))
         else:
-            credits = str(sm.get("credits") or "").strip()
-            m = re.search(r"剩余积分合计\s*([\d,.]+)", credits)
-            if m:
-                status.append("💰 积分 %s" % m.group(1))
-            elif credits:
-                status.append("💰 %s" % credits[:40])
-        metrics = []
-        if str(sm.get("level", "?")) not in ("", "?", "None"):
-            metrics.append("Lv.%s" % sm.get("level"))
-        if str(sm.get("energy", "?")) not in ("", "?", "None"):
-            metrics.append("能量 %s" % sm.get("energy"))
-        streak_active = sm.get("streak")
-        if str(streak_active) not in ("", "?", "None", "0", "0.0"):
-            metrics.append("活跃连签 %s 天" % streak_active)
-        if metrics:
-            status.append("🏅 " + " · ".join(metrics))
-        buddy_line = _buddy_status_line(sm)
-        if buddy_line:
-            status.append(buddy_line)
-        blocks.append(status)
+            m = re.search(r"剩余积分合计\s*([\d,.]+)", str(sm.get("credits") or ""))
+            credit_txt = m.group(1) if m else ""
+        if credit_txt:
+            head += " · 积分 %s" % credit_txt
+        lines = ["账号 %d：" % idx, head]
 
-        # 块 2：日常只列未完成项；一次性任务已过滤，无项则不显示；体检模式保留完整清单
+        # 行 2：积分到期（最近 2 批，每行一条）
+        for _, text in _bark_expiry_items(sm.get("credits_expiry"))[:2]:
+            lines.append(_bark_expiry_line(text))
+
+        # 日常只列真实待办；一次性任务已过滤，无项则不显示
+        pending = list(grows) if AUDIT_ONLY else [
+            g for g in grows if g.get("state") != "已领奖"]
+        if not AUDIT_ONLY and not pending and total > done:
+            pending = [task_cn(c) for c in (sm.get("rest") or [])
+                       if c not in ONETIME_TASK_CODES]
+        if pending and not AUDIT_ONLY:
+            names = [_bark_short_title(g.get("title")) if isinstance(g, dict) else str(g)
+                     for g in pending]
+            lines.append("待办：" + " · ".join(names))
+
         if AUDIT_ONLY:
-            pending = list(grows)
-        else:
-            pending = [g for g in grows if g.get("state") != "已领奖"]
-            if not pending and total > done:
-                pending = [task_cn(c) for c in (sm.get("rest") or [])
-                           if c not in ONETIME_TASK_CODES]
-        if pending:
-            head = ("🎯 成长任务 %s/%s" % (done, total) if AUDIT_ONLY
-                    else "🎯 待办 %d/%d" % (len(pending), total or len(grows)))
-            growth = [head]
-            for g in pending:
-                if isinstance(g, str):
-                    growth.append("· " + g)
-                else:
-                    growth.append("%s %s" % (
-                        _BARK_GROW_MARK.get(g.get("state"), "·"),
-                        _bark_short_title(g.get("title"))))
-            blocks.append(growth)
-
-        # 块 3：本轮完成（跳过项为每日重复的静态噪音，不进日常通知）
-        ops_done = sm.get("ops_done") or []
-        if ops_done:
-            blocks.append(["🔧 本轮完成 %d 项" % len(ops_done)]
-                          + _bark_pack(ops_done))
-
-        # 块 4：积分到期（只显示最近 2 批）
-        exp_items = _bark_expiry_items(sm.get("credits_expiry"))
-        if exp_items:
-            blocks.append(["⏰ 积分到期"]
-                          + ["· " + text for _, text in exp_items[:2]])
-
-        # 已下线活动只在体检模式显示（日常推送里是固定噪音）
-        if AUDIT_ONLY:
+            # 体检模式保留完整清单，便于排障
+            metrics = []
+            for k, label in (("level", "Lv."), ("energy", "能量 ")):
+                v = str(sm.get(k, "?"))
+                if v not in ("", "?", "None"):
+                    metrics.append(label + v)
+            if metrics:
+                lines.append(" · ".join(metrics))
+            buddy_line = _buddy_status_line(sm)
+            if buddy_line:
+                lines.append(buddy_line)
+            if pending:
+                lines.append("成长任务 %s/%s" % (done, total))
+                for g in pending:
+                    lines.append("· " + (_bark_short_title(g.get("title"))
+                                         if isinstance(g, dict) else str(g)))
+            ops_done = sm.get("ops_done") or []
+            if ops_done:
+                lines.append("本轮完成 %d 项" % len(ops_done))
+                lines.extend("· " + x for x in _bark_pack(ops_done))
             retired = audit.get("retired") or []
             if retired:
-                blocks.append(["🚫 已下线活动"] + ["· " + str(x) for x in retired])
+                lines.append("已下线活动")
+                lines.extend("· " + str(x) for x in retired)
 
-        out.append("\n\n".join("\n".join(b) for b in blocks))
+        blocks.append("\n".join(lines))
 
-    if multi:
-        head = "━━ 汇总 ━━\n👥 %d 个账号" % len(ordered)
-        if total_tasks:
-            head += " · 成长任务 %s/%s" % (total_done, total_tasks)
-        out.append(head)
-    return "\n\n".join(out)
+    return ("\n" + DIVIDER + "\n").join(blocks)
 
 
 # ---------- 推送通知（内置 PushPlus + Bark，无需外部模块） ----------
@@ -5305,7 +5280,7 @@ def _notify_or_skip(summaries):
     0 / off / none              完全不推
     """
     mode = (os.environ.get("WORKBUDDY_NOTIFY") or "always").strip().lower()
-    title = "🩺 WorkBuddy 活动体检报告" if AUDIT_ONLY else "🌱 WorkBuddy 签到报告"
+    title = "🩺 WorkBuddy 活动体检报告" if AUDIT_ONLY else "🌏 WorkBuddy 签到报告"
     report = build_summary(summaries)
     _write_step_summary(report, title)      # Actions 页面摘要，不依赖推送渠道
     if mode in ("0", "off", "no", "false", "none"):
@@ -5314,16 +5289,13 @@ def _notify_or_skip(summaries):
     if mode == "fail" and _notify_ok(summaries) and not AUDIT_ONLY:
         print("ℹ️ 本轮无异常，按 WORKBUDDY_NOTIFY=fail 跳过推送")
         return
-    if AUDIT_ONLY:
-        bark_title = "🩺 WorkBuddy · 活动体检"
-    else:
-        bark_title = build_bark_title(summaries)
+    bark_title = build_bark_title(summaries)
     send_notify_all(
         title,
         report,
         bark_content=build_bark_summary(summaries),
         bark_title=bark_title,
-        bark_subtitle=build_bark_subtitle(summaries),
+        bark_subtitle="",
     )
 
 

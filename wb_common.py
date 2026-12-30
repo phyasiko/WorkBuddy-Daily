@@ -14,6 +14,7 @@ import requests
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 STORE_KEY_ENV = "WORKBUDDY_STORE_KEY"
 OPENSSL_ITER = "200000"
+DIVIDER = "- - - - - - - - - - - - - - - - - - - - - - - - -"
 
 
 def _openssl(args, key):
@@ -74,14 +75,16 @@ def redact(text, limit=300):
     return s[:limit]
 
 
-def bark_notify(title, body, url=None):
+def bark_notify(title, body, url=None, subtitle=None, group="WorkBuddy"):
     """统一 Bark 推送；未配置 BARK_URL 时跳过，失败不抛异常。"""
     url = (url or os.environ.get("BARK_URL", "")).strip().rstrip("/")
     if not url:
         return False
+    payload = {"title": title, "body": body, "level": "info", "group": group}
+    if subtitle:
+        payload["subtitle"] = subtitle
     try:
-        r = requests.post(url, json={"title": title, "body": body, "level": "info"},
-                          timeout=15)
+        r = requests.post(url, json=payload, timeout=15)
         return r.status_code == 200
     except Exception:
         return False

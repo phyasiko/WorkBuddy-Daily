@@ -1,6 +1,7 @@
 """国际版签到脚本的行为回归测试（全部 mock，不访问网络、不写仓库文件）。"""
 
 import base64
+import datetime
 import io
 import json
 import os
@@ -15,6 +16,8 @@ import workbuddy_global as g
 import workbuddy_global_login as gl
 import wb_common
 
+empty_resource = {"balance": None, "expiry": [], "has_data": False}
+
 
 class TestGlobalCheckin(unittest.TestCase):
     def test_parse_tokens_json_and_colon(self):
@@ -28,33 +31,32 @@ class TestGlobalCheckin(unittest.TestCase):
     @patch.object(g, "bark_notify", return_value=True)
     @patch.object(g, "_save_pool", return_value=True)
     @patch.object(g, "_load_pool", return_value=[])
-    @patch.object(g, "_credits", return_value=320.5)
+    @patch.object(g, "_resource", return_value={"balance": 320.5, "expiry": [], "has_data": True})
     @patch.object(g, "_call")
-    def test_already_checked_in_skips_claim(self, call, credits, pool, save, bark):
+    def test_already_checked_in_skips_claim(self, call, resource, pool, save, bark):
         call.return_value = ({"today_checked_in": True, "today_credit": 25,
                               "streak_days": 4}, 200, None, "AT1", "RT1")
         r = g.run_account(1, "uid1", "AT1", "RT1")
         self.assertTrue(r["ok"])
-        self.assertIn("今日已签到", r["text"])
-        self.assertIn("+25 积分", r["text"])
-        self.assertIn("余额 320.50", r["text"])
+        self.assertIn("已签到 · 连签 4 天 · 积分 320.5 (+25)", r["text"])
+        self.assertIn("积分无到期记录", r["text"])
         self.assertEqual(call.call_count, 1)
         self.assertEqual(call.call_args[0][0], g.EP_STATUS)
 
-    @patch.object(g, "_credits", return_value=None)
+    @patch.object(g, "_resource", return_value=empty_resource)
     @patch.object(g, "_call")
-    def test_audit_only_does_not_claim(self, call, credits):
+    def test_audit_only_does_not_claim(self, call, resource):
         call.return_value = ({"today_checked_in": False, "streak_days": 3},
                              200, None, "AT1", "RT1")
         r = g.run_account(1, "uid1", "AT1", "RT1", audit_only=True)
         self.assertTrue(r["ok"])
-        self.assertIn("体检模式，不执行", r["text"])
+        self.assertIn("未签到（体检模式）", r["text"])
         self.assertEqual(call.call_count, 1)
         self.assertEqual(call.call_args[0][0], g.EP_STATUS)
 
-    @patch.object(g, "_credits", return_value=None)
+    @patch.object(g, "_resource", return_value=empty_resource)
     @patch.object(g, "_call")
-    def test_checkin_claims_and_reads_back(self, call, credits):
+    def test_checkin_claims_and_reads_back(self, call, resource):
         call.side_effect = [
             ({"today_checked_in": False}, 200, None, "AT1", "RT1"),
             ({"success": True}, 200, None, "AT1", "RT1"),
@@ -63,7 +65,7 @@ class TestGlobalCheckin(unittest.TestCase):
         ]
         r = g.run_account(1, "uid1", "AT1", "RT1")
         self.assertTrue(r["ok"])
-        self.assertIn("签到成功", r["text"])
+        self.assertIn("已签到 · 连签 7 天 · 积分 — (+50)", r["text"])
         self.assertIn("连签 7 天", r["text"])
         self.assertEqual([c[0][0] for c in call.call_args_list],
                          [g.EP_STATUS, g.EP_CHECKIN, g.EP_STATUS])
@@ -118,9 +120,9 @@ class TestGlobalCheckin(unittest.TestCase):
         self.assertEqual(merged[0]["fallback"], ("u1", "AT_OLD", "RT_OLD"))
         self.assertEqual(merged[1]["uid"], "u2")
 
-    @patch.object(g, "_credits", return_value=None)
+    @patch.object(g, "_resource", return_value=empty_resource)
     @patch.object(g, "_call")
-    def test_401_falls_back_to_pool_entry(self, call, credits):
+    def test_401_falls_back_to_pool_entry(self, call, resource):
         call.side_effect = [
             (None, 401, "令牌刷新失败", "AT_BAD", "RT_BAD"),
             ({"today_checked_in": True, "today_credit": 25, "streak_days": 1},
@@ -283,6 +285,63 @@ class TestGlobalCheckin(unittest.TestCase):
             self.assertTrue(wb_common.decrypt_store(enc, plain, "test-key-123"))
             with patch.object(g, "POOL_FILE", plain):
                 self.assertEqual(g._load_pool(), accounts)
+
+
+    @patch.object(g, "_call")
+    def test_resource_parses_balance_and_expiry(self, call):
+        payload = {"Response": {"Data": {"Accounts": [
+            {"CapacityType": 4, "CycleCapacityRemainPrecise": 284.27,
+             "CycleEndTime": "2027-01-15 23:59:59", "DeductionEndTime": "2027-02-15 23:59:59"},
+            {"CapacityType": 1, "CapacityRemainPrecise": 100,
+             "ExpiredTime": "2027-01-05 12:00:00"},
+            {"CapacityType": 1, "CapacityRemain": 0, "ExpiredTime": "2027-01-01 00:00:00"},
+        ]}}}
+        call.return_value = (payload, 200, None, "AT1", "RT1")
+        res = g._resource("u1", "AT1", "RT1")
+        self.assertEqual(res["balance"], 384.27)
+        self.assertEqual(len(res["expiry"]), 2)
+        self.assertEqual(res["expiry"][0][0].strftime("%Y-%m-%d"), "2027-01-05")
+        self.assertFalse(res["expiry"][0][2])
+        self.assertTrue(res["expiry"][1][2])
+
+    def test_expiry_line_format(self):
+        now = datetime.datetime(2026, 12, 31, 8, 0, 0)
+        soon = {"balance": 100,
+                "expiry": [(datetime.datetime(2027, 1, 3, 0, 0, 0), 100, False)],
+                "has_data": True}
+        self.assertEqual(g._expiry_line(soon, now), "积分 01-03 到期 · 100 分（3 天后）")
+        later = {"balance": 100,
+                 "expiry": [(datetime.datetime(2027, 3, 1, 0, 0, 0), 100, False)],
+                 "has_data": True}
+        self.assertEqual(g._expiry_line(later, now), "积分 03-01 到期 · 100 分（60 天后）")
+        monthly = {"balance": 200,
+                   "expiry": [(datetime.datetime(2027, 1, 3, 0, 0, 0), 200, True)],
+                   "has_data": True}
+        self.assertEqual(g._expiry_line(monthly, now), "月包 01-03 清零 · 200 分（3 天后）")
+        self.assertEqual(g._expiry_line({}, now), "积分到期信息未提供")
+        self.assertEqual(g._expiry_line({"has_data": True, "expiry": []}, now),
+                         "积分无到期记录")
+
+    def test_build_notification_multiple_accounts(self):
+        results = [
+            {"ok": True, "balance": 284.27, "checked_in": True,
+             "lines": ["已签到 · 连签 2 天 · 积分 284.27 (+25)",
+                       "积分 03-01 到期 · 100 分（60 天后）"]},
+            {"ok": True, "balance": 101.79, "checked_in": True,
+             "lines": ["已签到 · 连签 2 天 · 积分 101.79 (+25)",
+                       "积分 01-03 到期 · 60 分（3 天后）"]},
+        ]
+        title, subtitle, body = g.build_notification(results)
+        self.assertEqual(title, "🌍 WorkBuddy 国际版")
+        self.assertEqual(subtitle, "")
+        self.assertEqual(body, "\n".join([
+            "账号 1：", "已签到 · 连签 2 天 · 积分 284.27 (+25)",
+            "积分 03-01 到期 · 100 分（60 天后）",
+            "- - - - - - - - - - - - - - - - - - - - - - - - -",
+            "账号 2：", "已签到 · 连签 2 天 · 积分 101.79 (+25)",
+            "积分 01-03 到期 · 60 分（3 天后）"]))
+        self.assertEqual(g.build_notification(results, audit_only=True)[0],
+                         "🌍 WorkBuddy 国际版")
 
 
 if __name__ == "__main__":

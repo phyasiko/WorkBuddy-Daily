@@ -89,7 +89,7 @@ class NotificationTests(unittest.TestCase):
         for hidden in ("领取 Buddy", "领取一只 Buddy", "关注公众号 / 视频号",
                        "体验发现应用", "当前无下发", "本轮跳过", "需人工"):
             self.assertNotIn(hidden, text)
-        for kept in ("今日已签到", "积分 109", "雷达喵", "今日已派"):
+        for kept in ("已签到", "连签 5 天", "积分 109 (+9)"):
             self.assertIn(kept, text)
 
     @patch.object(wb, "AUDIT_ONLY", True)
@@ -120,17 +120,39 @@ class NotificationTests(unittest.TestCase):
              "cur": 0, "target": 1, "state": "进行中", "manual": False},
         ]
         text = wb.build_bark_summary([sm])
-        self.assertIn("🎯 待办 1/1", text)
-        self.assertIn("新上线任务", text)
+        self.assertIn("待办：新上线任务", text)
 
     @patch.object(wb, "AUDIT_ONLY", False)
     def test_only_onetime_tasks_produce_no_growth_block(self):
         sm = self._summary()
         sm["activity_audit"]["growth"] = [sm["activity_audit"]["growth"][-1]]
         text = wb.build_bark_summary([sm])
-        self.assertNotIn("🎯", text)
+        self.assertNotIn("待办", text)
         self.assertNotIn("当前无下发", text)
         self.assertNotIn("领取 Buddy", text)
+
+    @patch.object(wb, "AUDIT_ONLY", False)
+    def test_multi_account_summary_uses_divider(self):
+        sm1, sm2 = self._summary(), self._summary()
+        sm2["idx"] = 2
+        sm2["credits_after"] = 101
+        text = wb.build_bark_summary([sm1, sm2])
+        self.assertIn("账号 1：", text)
+        self.assertIn("账号 2：", text)
+        self.assertIn(wb.DIVIDER, text)
+        self.assertNotIn("━━", text)
+
+    def test_expiry_line_format(self):
+        self.assertEqual(
+            wb._bark_expiry_line("⏰ 01-03 到期 60 分（3 天后）"),
+            "积分 01-03 到期 · 60 分（3 天后）")
+        self.assertEqual(
+            wb._bark_expiry_line("01-15 月包清零 224.27 分（15 天后）"),
+            "月包 01-15 清零 · 224.27 分（15 天后）")
+
+    def test_bark_title_uses_flag(self):
+        self.assertEqual(wb.build_bark_title([self._summary()]),
+                         "🌏 WorkBuddy 国内版")
 
 
 if __name__ == "__main__":

@@ -9,8 +9,10 @@
 所有请求 30 秒超时；最多一次 401 自动刷新；日志与推送不输出任何凭据。
 """
 
+import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -19,7 +21,7 @@ import time
 import requests
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from wb_common import ROOT_DIR, bark_notify, redact
+from wb_common import ROOT_DIR, DIVIDER, bark_notify, redact
 
 BASE = "https://www.workbuddy.ai"
 REFRESH_URL = BASE + "/v2/plugin/auth/token/refresh"
@@ -131,35 +133,97 @@ def _field(d, *names):
     return None
 
 
-def _credits(uid, at, rt):
+def _num(val):
+    try:
+        n = float(val)
+        return n if math.isfinite(n) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _fmt_amount(val):
+    return ("%.2f" % float(val or 0)).rstrip("0").rstrip(".")
+
+
+def _parse_dt(value):
+    try:
+        return datetime.datetime.strptime(
+            str(value or "").strip().replace("T", " ")[:19], "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        return None
+
+
+def _resource(uid, at, rt):
+    """一次查询余额与套餐到期；字段口径与国内版 get-user-resource 对齐。"""
+    empty = {"balance": None, "expiry": [], "has_data": False}
     body = {
         "PageNumber": 1,
         "PageSize": 100,
         "ProductCode": "p_tcaca",
         "Status": [0, 3],
-        "PackageEndTimeRangeBegin": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "PackageEndTimeRangeBegin": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "PackageEndTimeRangeEnd": "2126-12-31 23:59:59",
     }
     data, _, err, _, _ = _call(EP_RESOURCE, uid, at, rt, body)
     if err or not isinstance(data, dict):
-        return None
+        return empty
     resp = data.get("Response") if isinstance(data.get("Response"), dict) else data
     inner = resp.get("Data") if isinstance(resp, dict) and isinstance(resp.get("Data"), dict) else resp
     accounts = inner.get("Accounts") if isinstance(inner, dict) else None
     if not isinstance(accounts, list):
-        return None
-    total = 0.0
+        return empty
+    balance, expiry, has_data = 0.0, [], False
     for acc in accounts:
         if not isinstance(acc, dict):
             continue
-        for k in ("RemainCredit", "remain_credit", "TotalRemainCredit", "Balance"):
-            if acc.get(k) not in (None, ""):
-                try:
-                    total += float(acc[k])
-                except (TypeError, ValueError):
-                    pass
-                break
-    return round(total, 2) if total else None
+        has_data = True
+        cycle_end = _parse_dt(acc.get("CycleEndTime"))
+        deduction_end = _parse_dt(acc.get("DeductionEndTime"))
+        ctype = _num(acc.get("CapacityType"))
+        monthly = (int(ctype) == 4 if ctype is not None
+                   else bool(cycle_end and deduction_end
+                             and deduction_end - cycle_end > datetime.timedelta(days=2)))
+        remain = None
+        if ("CycleCapacityRemain" in acc or "CycleCapacityRemainPrecise" in acc):
+            for k in ("CycleCapacityRemainPrecise", "CycleCapacityRemain"):
+                v = _num(acc.get(k))
+                if v is not None:
+                    remain = v
+                    break
+        if remain is None:
+            keys = ("RemainCredit", "remain_credit", "TotalRemainCredit", "Balance") if monthly else (
+                "CapacityRemainPrecise", "CapacityRemain", "RemainCredit",
+                "remain_credit", "TotalRemainCredit", "Balance")
+            for k in keys:
+                v = _num(acc.get(k))
+                if v is not None:
+                    remain = v
+                    break
+        if remain is None or remain <= 0:
+            continue
+        balance += remain
+        end = ((cycle_end or deduction_end) if monthly
+               else (_parse_dt(acc.get("ExpiredTime")) or cycle_end))
+        if end:
+            expiry.append((end, remain, monthly))
+    expiry.sort(key=lambda x: x[0])
+    return {"balance": round(balance, 2) if balance > 0 else 0.0,
+            "expiry": expiry, "has_data": has_data}
+
+
+def _expiry_line(res, now=None):
+    """只报最近一批到期：积分 MM-DD 到期 · N 分（X 天后）。"""
+    now = now or datetime.datetime.now()
+    res = res or {}
+    exp = res.get("expiry") or []
+    if not exp:
+        return "积分无到期记录" if res.get("has_data") else "积分到期信息未提供"
+    end, remain, monthly = exp[0]
+    left = max(0, (end.date() - now.date()).days)
+    when = "今天" if left <= 0 else "%d 天后" % left
+    kind, action = ("月包", "清零") if monthly else ("积分", "到期")
+    return "%s %s %s · %s 分（%s）" % (
+        kind, end.strftime("%m-%d"), action, _fmt_amount(remain), when)
 
 
 def _parse_obj(d):
@@ -339,34 +403,58 @@ def run_account(idx, uid, at, rt, audit_only=False, fallback=None):
         st, status, err, at, rt = _status(fb_uid or uid, fb_at, fb_rt)
         uid = fb_uid or uid
     if err:
-        return {"tag": tag, "ok": False, "text": "%s：签到状态查询失败（%s）" % (tag, redact(err))}
+        msg = "%s：签到状态查询失败（%s）" % (tag, redact(err))
+        return {"tag": tag, "ok": False, "lines": [msg], "text": msg}
     already = bool(_field(st, "today_checked_in", "todayCheckedIn"))
     credit = _field(st, "today_credit", "todayCredit", "daily_credit", "dailyCredit")
     streak = _as_int(_field(st, "streak_days", "streakDays"))
+    checked_in = already
     if already:
         credit = _as_int(credit) if credit is not None else 0
-        text = "%s：今日已签到 · 连签 %d 天 · +%d 积分" % (tag, streak, credit)
     elif audit_only:
-        text = "%s：今日未签到（体检模式，不执行）· 连签 %d 天" % (tag, streak)
+        credit = 0
     else:
         res, status, err, at, rt = _call(EP_CHECKIN, uid, at, rt)
         if err:
-            return {"tag": tag, "ok": False, "text": "%s：签到失败（%s）" % (tag, redact(err))}
+            msg = "%s：签到失败（%s）" % (tag, redact(err))
+            return {"tag": tag, "ok": False, "lines": [msg], "text": msg}
         if isinstance(res, dict) and res.get("success") is False:
-            return {"tag": tag, "ok": False,
-                    "text": "%s：签到未执行（%s）" % (tag, redact(res.get("message") or "已签到"))[:120]}
+            msg = "%s：签到未执行（%s）" % (
+                tag, redact(res.get("message") or "已签到"))[:120]
+            return {"tag": tag, "ok": False, "lines": [msg], "text": msg}
+        checked_in = True
         st2, _, _, _, _ = _status(uid, at, rt)
         if isinstance(st2, dict):
             streak = _as_int(_field(st2, "streak_days", "streakDays")) or streak
             credit = _field(st2, "today_credit", "todayCredit", "daily_credit", "dailyCredit") or credit
         credit = _as_int(credit) if credit is not None else 0
-        text = "%s：签到成功 · 连签 %d 天 · +%d 积分" % (tag, streak, credit)
-    balance = _credits(uid, at, rt)
-    if balance is not None:
-        text += " · 余额 %.2f" % balance
-    return {"tag": tag, "ok": True, "text": text,
+    resource = _resource(uid, at, rt)
+    balance = resource.get("balance")
+    btext = _fmt_amount(balance) if balance is not None else "—"
+    credit_part = " (+%d)" % credit if credit else ""
+    if not checked_in and audit_only:
+        line1 = "未签到（体检模式）· 连签 %d 天" % streak
+        if balance is not None:
+            line1 += " · 积分 %s%s" % (btext, credit_part)
+    else:
+        line1 = "%s · 连签 %d 天 · 积分 %s%s" % (
+            "已签到" if checked_in else "签到失败", streak, btext, credit_part)
+    lines = [line1, _expiry_line(resource)]
+    return {"tag": tag, "ok": True, "lines": lines, "text": "\n".join(lines),
+            "balance": balance, "checked_in": checked_in,
             "updated": {"uid": uid, "access_token": at, "refresh_token": rt,
                         "provider": ""}}
+
+
+
+
+def build_notification(results, audit_only=False):
+    """国际版 Bark 通知：固定标题，一个账号一块，块间虚线分隔。"""
+    blocks = []
+    for i, r in enumerate(results, 1):
+        lines = ["账号 %d：" % i] + list(r.get("lines") or [r["text"]])
+        blocks.append("\n".join(lines))
+    return "🌍 WorkBuddy 国际版", "", ("\n" + DIVIDER + "\n").join(blocks)
 
 
 def main():
@@ -384,8 +472,8 @@ def main():
                             acc.get("refresh_token", ""), audit_only=audit_only,
                             fallback=acc.get("fallback"))
         except Exception as e:
-            r = {"tag": "国际版账号%d" % idx, "ok": False,
-                 "text": "国际版账号%d：异常（%s）" % (idx, type(e).__name__)}
+            msg = "国际版账号%d：异常（%s）" % (idx, type(e).__name__)
+            r = {"tag": "国际版账号%d" % idx, "ok": False, "lines": [msg], "text": msg}
         results.append(r)
         if r["ok"]:
             print("🌍 " + r["text"], flush=True)
@@ -403,11 +491,11 @@ def main():
             pool[_acc_key(u)] = u
         if _save_pool(list(pool.values())):
             print("🔒 国际版令牌池已更新（将由工作流加密回写）", flush=True)
-    summary = "\n".join(r["text"] for r in results)
+    title, subtitle, body = build_notification(results, audit_only=audit_only)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
-            f.write("## 🌍 WorkBuddy 国际版\n\n" + summary + "\n")
-    if bark_notify("🌍 WorkBuddy 国际版", summary):
+            f.write("## " + title + "\n\n" + body + "\n")
+    if bark_notify(title, body, subtitle=subtitle):
         print("📢 国际版推送成功", flush=True)
     return 0 if all(r["ok"] for r in results) else 1
 
