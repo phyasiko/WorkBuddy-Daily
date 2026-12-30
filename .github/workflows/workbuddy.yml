@@ -158,6 +158,16 @@ jobs:
         continue-on-error: true
         env:
           WORKBUDDY_GLOBAL_TOKEN: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN }}
+          WORKBUDDY_GLOBAL_TOKEN_1: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_1 }}
+          WORKBUDDY_GLOBAL_TOKEN_2: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_2 }}
+          WORKBUDDY_GLOBAL_TOKEN_3: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_3 }}
+          WORKBUDDY_GLOBAL_TOKEN_4: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_4 }}
+          WORKBUDDY_GLOBAL_TOKEN_5: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_5 }}
+          WORKBUDDY_GLOBAL_TOKEN_6: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_6 }}
+          WORKBUDDY_GLOBAL_TOKEN_7: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_7 }}
+          WORKBUDDY_GLOBAL_TOKEN_8: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_8 }}
+          WORKBUDDY_GLOBAL_TOKEN_9: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_9 }}
+          WORKBUDDY_GLOBAL_TOKEN_10: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_10 }}
           WORKBUDDY_GLOBAL_AUDIT_ONLY: ${{ inputs.audit_only || 'false' }}
           BARK_URL: ${{ secrets.BARK_URL }}
         run: python -u workbuddy_global.py

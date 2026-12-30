@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """WorkBuddy 国际版每日签到（独立脚本，仅签到与积分查询）。
 
-凭据来源：Actions Secret WORKBUDDY_GLOBAL_TOKEN
-格式：uid:access_token:refresh_token（也支持单行 JSON，多个账号可换行分隔）。
+凭据来源：Actions Secret WORKBUDDY_GLOBAL_TOKEN（账号1）与
+WORKBUDDY_GLOBAL_TOKEN_2 ～ _10（各放一个账号，互不干扰）。
+格式：uid:access_token:refresh_token（也支持单行 JSON；旧版单 Secret 多行仍兼容）。
 所有请求 30 秒超时；最多一次 401 自动刷新；日志与推送不输出任何凭据。
 """
 
@@ -176,6 +177,25 @@ def _parse_tokens(raw):
     return rows
 
 
+def _collect_env_tokens():
+    """按 Secret 编号收集国际版账号并去重；兼容单 Secret 多行旧格式。"""
+    names = ["WORKBUDDY_GLOBAL_TOKEN_1"] + [
+        "WORKBUDDY_GLOBAL_TOKEN_%d" % i for i in range(2, 11)]
+    rows = []
+    for name in names:
+        rows.extend(_parse_tokens(os.environ.get(name, "")))
+    # 兼容旧版单 Secret 多行；编号 Secret 优先，同 uid 不重复执行
+    rows.extend(_parse_tokens(os.environ.get("WORKBUDDY_GLOBAL_TOKEN", "")))
+    seen, out = set(), []
+    for uid, at, rt in rows:
+        key = uid or at[:24]
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((uid, at, rt))
+    return out
+
+
 def _bark(text):
     url = os.environ.get("BARK_URL", "").strip().rstrip("/")
     if not url:
@@ -224,8 +244,7 @@ def run_account(idx, uid, at, rt, audit_only=False):
 
 
 def main():
-    raw = os.environ.get("WORKBUDDY_GLOBAL_TOKEN", "").strip()
-    rows = _parse_tokens(raw)
+    rows = _collect_env_tokens()
     if not rows:
         print("ℹ️ 未配置 WORKBUDDY_GLOBAL_TOKEN，跳过国际版签到。")
         return 0

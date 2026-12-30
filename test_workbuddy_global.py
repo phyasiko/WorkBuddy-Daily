@@ -84,6 +84,20 @@ class TestGlobalCheckin(unittest.TestCase):
         run_account.assert_not_called()
         bark.assert_not_called()
 
+    def test_collect_env_tokens_separate_secrets_and_dedup(self):
+        names = ["WORKBUDDY_GLOBAL_TOKEN"] + [
+            "WORKBUDDY_GLOBAL_TOKEN_%d" % i for i in range(1, 11)]
+        env = {k: "" for k in names}
+        env.update({
+            "WORKBUDDY_GLOBAL_TOKEN": "uid1:AT1:RT1\nuid2:AT2_OLD:RT2_OLD",
+            "WORKBUDDY_GLOBAL_TOKEN_2": "uid2:AT2_NEW:RT2_NEW",
+            "WORKBUDDY_GLOBAL_TOKEN_3": "uid3:AT3:RT3",
+        })
+        with patch.dict(os.environ, env, clear=False):
+            rows = g._collect_env_tokens()
+        self.assertEqual([uid for uid, _, _ in rows], ["uid2", "uid3", "uid1"])
+        self.assertEqual(rows[0][1], "AT2_NEW")
+
     @patch.object(g, "_bark", return_value=True)
     @patch.object(g, "run_account")
     def test_main_multiple_accounts_audit_only(self, run_account, bark):
