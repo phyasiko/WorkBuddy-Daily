@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""WorkBuddy 国际版（workbuddy.ai）本地登录工具。
+"""WorkBuddy 国际版（workbuddy.ai）本地登录工具，支持 Google / GitHub 两种登录。
 
-通过官方 CLI OAuth 设备流获取 AT/RT：用户本人在浏览器用 Google 账号授权，
+通过官方 CLI OAuth 设备流获取 AT/RT：用户本人在浏览器选择 Google 或 GitHub 授权，
 本脚本只轮询授权结果，不接触邮箱密码，也不把令牌写入任何文件。
-成功后在终端打印 WORKBUDDY_GLOBAL_TOKEN 的值，由本人填入 GitHub Actions Secrets。
+成功后按登录方式在终端打印对应的 Actions Secret 名与取值，由本人填入。
 """
 
 import argparse
@@ -16,6 +16,10 @@ import requests
 BASE = "https://www.workbuddy.ai"
 UA = "CLI/2.63.2 CodeBuddy/2.63.2"
 TIMEOUT = 20
+PROVIDERS = {
+    "google": ("Google 账号", "WORKBUDDY_GLOBAL_TOKEN"),
+    "github": ("GitHub 账号", "WORKBUDDY_GLOBAL_TOKEN_2"),
+}
 
 
 def _get(path, params=None):
@@ -28,11 +32,12 @@ def _get(path, params=None):
         return 0, {"error": type(e).__name__}
 
 
-def _post(path, body=None):
+def _post(path, body=None, headers=None):
     try:
-        r = requests.post(BASE + path, json=body or {}, headers={
-            "Accept": "application/json", "Content-Type": "application/json", "User-Agent": UA,
-        }, timeout=TIMEOUT)
+        h = {"Accept": "application/json", "Content-Type": "application/json", "User-Agent": UA}
+        if headers:
+            h.update(headers)
+        r = requests.post(BASE + path, json=body or {}, headers=h, timeout=TIMEOUT)
         return r.status_code, r.json() if r.content else {}
     except Exception as e:
         return 0, {"error": type(e).__name__}
@@ -47,11 +52,34 @@ def _field(d, *names):
     return None
 
 
+def _pick_provider(arg):
+    if arg:
+        return arg
+    if not sys.stdin.isatty():
+        return "google"
+    print("请选择国际版登录方式：")
+    print("  1) Google 账号   → WORKBUDDY_GLOBAL_TOKEN")
+    print("  2) GitHub 账号   → WORKBUDDY_GLOBAL_TOKEN_2")
+    choice = input("输入 1 或 2（默认 1）: ").strip()
+    return "github" if choice == "2" else "google"
+
+
 def main():
-    ap = argparse.ArgumentParser(description="WorkBuddy 国际版本地登录（Google OAuth）")
+    ap = argparse.ArgumentParser(description="WorkBuddy 国际版本地登录（Google / GitHub）")
+    ap.add_argument("--provider", choices=list(PROVIDERS), help="登录方式：google 或 github")
+    ap.add_argument("--slot", type=int, help="自定义 Secret 编号（1 为 WORKBUDDY_GLOBAL_TOKEN，2 起加 _N）")
     ap.add_argument("--timeout", type=int, default=180, help="等待授权秒数，默认 180")
     ap.add_argument("--verify", action="store_true", help="拿到令牌后只读查询签到状态")
     args = ap.parse_args()
+
+    provider = _pick_provider(args.provider)
+    label, secret_name = PROVIDERS[provider]
+    if args.slot is not None:
+        if args.slot < 1 or args.slot > 10:
+            print("❌ --slot 需在 1～10 之间")
+            return 1
+        secret_name = "WORKBUDDY_GLOBAL_TOKEN" if args.slot == 1 else (
+            "WORKBUDDY_GLOBAL_TOKEN_%d" % args.slot)
 
     status, env = _post("/v2/plugin/auth/state?platform=CLI")
     if status != 200 or env.get("code") not in (0, "0"):
@@ -65,7 +93,7 @@ def main():
         print("❌ 授权响应缺少 state")
         return 1
 
-    print("请在浏览器打开下面链接，用你的 Google 账号完成登录：")
+    print("请在浏览器打开下面链接，选择「%s」完成登录：" % label)
     print(url)
     print("\n等待授权中（最长 %d 秒）..." % args.timeout, flush=True)
 
@@ -88,7 +116,6 @@ def main():
 
     at = _field(token_data, "access_token", "accessToken")
     rt = _field(token_data, "refresh_token", "refreshToken")
-    uid = ""
     _, acc = _get("/v2/plugin/login/account", {"state": state})
     ad = acc.get("data") if isinstance(acc.get("data"), dict) else acc
     uid = str(_field(ad, "uid", "userId", "user_id", "id") or "")
@@ -98,15 +125,11 @@ def main():
              "User-Agent": UA, "X-Domain": "workbuddy.ai"}
         if uid:
             h["X-User-Id"] = uid
-        try:
-            r = requests.post(BASE + "/v2/billing/meter/checkin-activity-status",
-                              json={}, headers=h, timeout=TIMEOUT)
-            print("只读签到状态校验：HTTP %d" % r.status_code)
-        except Exception as e:
-            print("只读签到状态校验失败：%s" % type(e).__name__)
+        st, res = _post("/v2/billing/meter/checkin-activity-status", {}, headers=h)
+        print("只读签到状态校验：HTTP %d" % st)
 
-    print("\n✅ 登录成功。请把下面这一行的值填入 GitHub Secrets：")
-    print("WORKBUDDY_GLOBAL_TOKEN=%s:%s:%s" % (uid, at, rt))
+    print("\n✅ %s登录成功。请把下面这一行的值填入 Actions Secret `%s`：" % (label, secret_name))
+    print("%s=%s:%s:%s" % (secret_name, uid, at, rt))
     print("\n注意：该行含明文凭据，仅在本机终端显示，不要发到聊天或保存到文件。")
     return 0
 

@@ -121,7 +121,9 @@
 🔒 隐私说明
    脚本不含任何账号、手机号、Token 或设备信息，所有凭据均由环境变量注入。
 """
-import sys, os, re, json, math, time, uuid, base64, hashlib, hmac, threading, datetime
+import sys, os
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 根目录公共模块
+import re, json, math, time, uuid, base64, hashlib, hmac, threading, datetime
 from contextlib import contextmanager
 import errno
 import requests
@@ -332,7 +334,8 @@ def _state_dir():
         except Exception:
             pass
         return custom
-    return os.path.dirname(os.path.abspath(__file__))
+    # 脚本位于 cn/，状态文件统一放仓库根，与工作流加解密路径保持一致
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 STATE_DIR = _state_dir()

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """WorkBuddy 国际版每日签到（独立脚本，仅签到与积分查询）。
 
-凭据来源：Actions Secret WORKBUDDY_GLOBAL_TOKEN（账号1）与
-WORKBUDDY_GLOBAL_TOKEN_2 ～ _10（各放一个账号，互不干扰）。
+凭据来源：
+  1) Actions Secrets WORKBUDDY_GLOBAL_TOKEN（账号1）与 _2 ~ _10（各放一个账号，互不干扰）
+  2) 加密令牌池 wb_intl_tokens.json.enc（与国内版共用 WORKBUDDY_STORE_KEY 解密）
 格式：uid:access_token:refresh_token（也支持单行 JSON；旧版单 Secret 多行仍兼容）。
+刷新后的新令牌写回明文池，工作流负责加密为 .enc 提交；明文池已被 .gitignore 忽略。
 所有请求 30 秒超时；最多一次 401 自动刷新；日志与推送不输出任何凭据。
 """
 
@@ -14,6 +16,9 @@ import time
 
 import requests
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from wb_common import ROOT_DIR, bark_notify, redact
+
 BASE = "https://www.workbuddy.ai"
 REFRESH_URL = BASE + "/v2/plugin/auth/token/refresh"
 EP_STATUS = "/v2/billing/meter/checkin-activity-status"
@@ -22,6 +27,7 @@ EP_CHECKIN = "/v2/billing/meter/daily-checkin"
 EP_RESOURCE = "/v2/billing/meter/get-user-resource"
 APP_VERSION = "5.12.5"
 TIMEOUT = 30
+POOL_FILE = os.path.join(ROOT_DIR, "wb_intl_tokens.json")
 
 
 def _post(url, body, headers):
@@ -85,12 +91,12 @@ def _refresh(refresh_token):
 
 
 def _call(ep, uid, at, rt, body=None):
-    """带一次 401 自动刷新的 POST。"""
+    """带一次 401 自动刷新的 POST，始终返回 5 元组。"""
     data, status, err = _post(ep, body or {}, _headers(uid, at))
     if status == 401 and rt:
         new_at, new_rt, rerr = _refresh(rt)
         if rerr:
-            return None, 401, "令牌刷新失败"
+            return None, 401, "令牌刷新失败", at, rt
         at = new_at
         data, status, err = _post(ep, body or {}, _headers(uid, at))
         return data, status, err, at, new_rt
@@ -166,14 +172,15 @@ def _parse_tokens(raw):
                 uid = str(d.get("uid") or d.get("userId") or d.get("user_id") or "")
                 at = str(d.get("access_token") or d.get("accessToken") or "")
                 rt = str(d.get("refresh_token") or d.get("refreshToken") or "")
+                prov = str(d.get("provider") or "")
                 if at and rt:
-                    rows.append((uid, at, rt))
+                    rows.append((uid, at, rt, prov))
                 continue
             except Exception:
                 continue
         parts = s.split(":")
         if len(parts) >= 3 and parts[1] and parts[2]:
-            rows.append((parts[0], parts[1], ":".join(parts[2:])))
+            rows.append((parts[0], parts[1], ":".join(parts[2:]), ""))
     return rows
 
 
@@ -182,40 +189,84 @@ def _collect_env_tokens():
     names = ["WORKBUDDY_GLOBAL_TOKEN_1"] + [
         "WORKBUDDY_GLOBAL_TOKEN_%d" % i for i in range(2, 11)]
     rows = []
+    slot = 0
     for name in names:
-        rows.extend(_parse_tokens(os.environ.get(name, "")))
-    # 兼容旧版单 Secret 多行；编号 Secret 优先，同 uid 不重复执行
-    rows.extend(_parse_tokens(os.environ.get("WORKBUDDY_GLOBAL_TOKEN", "")))
+        parsed = _parse_tokens(os.environ.get(name, ""))
+        if parsed:
+            slot += 1
+        for uid, at, rt, prov in parsed:
+            rows.append((uid, at, rt, prov or ("google" if slot == 1 else "github")))
+    for uid, at, rt, prov in _parse_tokens(os.environ.get("WORKBUDDY_GLOBAL_TOKEN", "")):
+        rows.append((uid, at, rt, prov))
     seen, out = set(), []
-    for uid, at, rt in rows:
+    for uid, at, rt, prov in rows:
         key = uid or at[:24]
         if key in seen:
             continue
         seen.add(key)
-        out.append((uid, at, rt))
+        out.append({"uid": uid, "access_token": at, "refresh_token": rt,
+                    "provider": prov})
     return out
 
 
-def _bark(text):
-    url = os.environ.get("BARK_URL", "").strip().rstrip("/")
-    if not url:
-        return False
+def _load_pool():
+    """读取国际版令牌池明文（由工作流用 STORE_KEY 解密）；异常返回空列表。"""
     try:
-        r = requests.post(url, json={
-            "title": "🌍 WorkBuddy 国际版",
-            "body": text,
-            "level": "info",
-        }, timeout=15)
-        return r.status_code == 200
+        with open(POOL_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        rows = d.get("accounts") if isinstance(d, dict) else None
+        return [x for x in (rows or []) if isinstance(x, dict)
+                and x.get("access_token") and x.get("refresh_token")]
     except Exception:
+        return []
+
+
+def _save_pool(accounts):
+    """原子写入明文池（0600，已被 .gitignore 忽略）；不打印任何凭据。"""
+    tmp = POOL_FILE + ".tmp-%d" % os.getpid()
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"accounts": accounts}, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, POOL_FILE)
+        os.chmod(POOL_FILE, 0o600)
+        return True
+    except Exception:
+        if os.path.exists(tmp):
+            os.remove(tmp)
         return False
 
 
-def run_account(idx, uid, at, rt, audit_only=False):
+def _merge_accounts(env_rows, pool_rows):
+    """Secret 显式更新优先；令牌池补充 Secret 未覆盖的账号并作为 401 回退。"""
+    def key(a):
+        return a.get("uid") or (a.get("access_token") or "")[:24]
+
+    pool_by_key = {key(a): a for a in pool_rows}
+    merged = []
+    for a in env_rows:
+        item = dict(a)
+        fb = pool_by_key.get(key(a))
+        if fb and (fb.get("access_token") != item.get("access_token")
+                   or fb.get("refresh_token") != item.get("refresh_token")):
+            item["fallback"] = (fb.get("uid", ""), fb.get("access_token"),
+                                fb.get("refresh_token"))
+        merged.append(item)
+    for k, a in pool_by_key.items():
+        if k and k not in {key(x) for x in env_rows}:
+            merged.append(a)
+    return merged
+
+
+def run_account(idx, uid, at, rt, audit_only=False, fallback=None):
     tag = "国际版账号%d" % idx
     st, status, err, at, rt = _status(uid, at, rt)
+    if err and fallback:
+        fb_uid, fb_at, fb_rt = fallback
+        st, status, err, at, rt = _status(fb_uid or uid, fb_at, fb_rt)
+        uid = fb_uid or uid
     if err:
-        return {"tag": tag, "ok": False, "text": "%s：签到状态查询失败（%s）" % (tag, err)}
+        return {"tag": tag, "ok": False, "text": "%s：签到状态查询失败（%s）" % (tag, redact(err))}
     already = bool(_field(st, "today_checked_in", "todayCheckedIn"))
     credit = _field(st, "today_credit", "todayCredit", "daily_credit", "dailyCredit")
     streak = _as_int(_field(st, "streak_days", "streakDays"))
@@ -227,10 +278,10 @@ def run_account(idx, uid, at, rt, audit_only=False):
     else:
         res, status, err, at, rt = _call(EP_CHECKIN, uid, at, rt)
         if err:
-            return {"tag": tag, "ok": False, "text": "%s：签到失败（%s）" % (tag, err)}
+            return {"tag": tag, "ok": False, "text": "%s：签到失败（%s）" % (tag, redact(err))}
         if isinstance(res, dict) and res.get("success") is False:
             return {"tag": tag, "ok": False,
-                    "text": "%s：签到未执行（%s）" % (tag, str(res.get("message") or "已签到"))[:120]}
+                    "text": "%s：签到未执行（%s）" % (tag, redact(res.get("message") or "已签到"))[:120]}
         st2, _, _, _, _ = _status(uid, at, rt)
         if isinstance(st2, dict):
             streak = _as_int(_field(st2, "streak_days", "streakDays")) or streak
@@ -240,34 +291,49 @@ def run_account(idx, uid, at, rt, audit_only=False):
     balance = _credits(uid, at, rt)
     if balance is not None:
         text += " · 余额 %.2f" % balance
-    return {"tag": tag, "ok": True, "text": text}
+    return {"tag": tag, "ok": True, "text": text,
+            "updated": {"uid": uid, "access_token": at, "refresh_token": rt,
+                        "provider": ""}}
 
 
 def main():
-    rows = _collect_env_tokens()
-    if not rows:
+    accounts = _merge_accounts(_collect_env_tokens(), _load_pool())
+    if not accounts:
         print("ℹ️ 未配置 WORKBUDDY_GLOBAL_TOKEN，跳过国际版签到。")
         return 0
     audit_only = os.environ.get("WORKBUDDY_GLOBAL_AUDIT_ONLY", "").strip().lower() in (
         "1", "true", "yes")
-    results = []
-    for idx, (uid, at, rt) in enumerate(rows, 1):
+    results, updated = [], []
+    for idx, acc in enumerate(accounts, 1):
         try:
-            r = run_account(idx, uid, at, rt, audit_only=audit_only)
+            r = run_account(idx, acc.get("uid", ""), acc.get("access_token", ""),
+                            acc.get("refresh_token", ""), audit_only=audit_only,
+                            fallback=acc.get("fallback"))
         except Exception as e:
             r = {"tag": "国际版账号%d" % idx, "ok": False,
                  "text": "国际版账号%d：异常（%s）" % (idx, type(e).__name__)}
         results.append(r)
         if r["ok"]:
             print("🌍 " + r["text"], flush=True)
+            if r.get("updated"):
+                u = dict(r["updated"])
+                u["provider"] = acc.get("provider", "")
+                u["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                updated.append(u)
         else:
             print("⚠️ " + r["text"], flush=True)
             print("::warning::" + r["text"], flush=True)
+    if updated:
+        pool = {a.get("uid") or a["access_token"][:24]: a for a in _load_pool()}
+        for u in updated:
+            pool[u.get("uid") or u["access_token"][:24]] = u
+        if _save_pool(list(pool.values())):
+            print("🔒 国际版令牌池已更新（将由工作流加密回写）", flush=True)
     summary = "\n".join(r["text"] for r in results)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
             f.write("## 🌍 WorkBuddy 国际版\n\n" + summary + "\n")
-    if _bark(summary):
+    if bark_notify("🌍 WorkBuddy 国际版", summary):
         print("📢 国际版推送成功", flush=True)
     return 0 if all(r["ok"] for r in results) else 1
 

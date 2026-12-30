@@ -1,26 +1,34 @@
-"""国际版签到脚本的行为回归测试（全部 mock，不访问网络）。"""
+"""国际版签到脚本的行为回归测试（全部 mock，不访问网络、不写仓库文件）。"""
 
 import io
+import json
 import os
+import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import workbuddy_global as g
+import wb_common
 
 
 class TestGlobalCheckin(unittest.TestCase):
     def test_parse_tokens_json_and_colon(self):
         rows = g._parse_tokens(
-            'uid1:AT1:RT1\n{"uid":"uid2","accessToken":"AT2","refreshToken":"RT2"}\n'
+            'uid1:AT1:RT1\n{"uid":"uid2","accessToken":"AT2","refreshToken":"RT2","provider":"github"}\n'
         )
         self.assertEqual(len(rows), 2)
-        self.assertEqual(rows[0], ("uid1", "AT1", "RT1"))
-        self.assertEqual(rows[1], ("uid2", "AT2", "RT2"))
+        self.assertEqual(rows[0], ("uid1", "AT1", "RT1", ""))
+        self.assertEqual(rows[1], ("uid2", "AT2", "RT2", "github"))
 
+    @patch.object(g, "bark_notify", return_value=True)
+    @patch.object(g, "_save_pool", return_value=True)
+    @patch.object(g, "_load_pool", return_value=[])
     @patch.object(g, "_credits", return_value=320.5)
     @patch.object(g, "_call")
-    def test_already_checked_in_skips_claim(self, call, credits):
+    def test_already_checked_in_skips_claim(self, call, credits, pool, save, bark):
         call.return_value = ({"today_checked_in": True, "today_credit": 25,
                               "streak_days": 4}, 200, None, "AT1", "RT1")
         r = g.run_account(1, "uid1", "AT1", "RT1")
@@ -73,10 +81,11 @@ class TestGlobalCheckin(unittest.TestCase):
         self.assertTrue(data["today_checked_in"])
         self.assertEqual(post.call_count, 3)
 
-    @patch.object(g, "_bark", return_value=True)
+    @patch.object(g, "bark_notify", return_value=True)
     @patch.object(g, "run_account")
     def test_main_no_credentials_skips_cleanly(self, run_account, bark):
-        with patch.dict(os.environ, {"WORKBUDDY_GLOBAL_TOKEN": ""}, clear=False):
+        with patch.dict(os.environ, {"WORKBUDDY_GLOBAL_TOKEN": ""}, clear=False), \
+             patch.object(g, "_load_pool", return_value=[]):
             buf = io.StringIO()
             with redirect_stdout(buf):
                 self.assertEqual(g.main(), 0)
@@ -95,12 +104,36 @@ class TestGlobalCheckin(unittest.TestCase):
         })
         with patch.dict(os.environ, env, clear=False):
             rows = g._collect_env_tokens()
-        self.assertEqual([uid for uid, _, _ in rows], ["uid2", "uid3", "uid1"])
-        self.assertEqual(rows[0][1], "AT2_NEW")
+        self.assertEqual([x["uid"] for x in rows], ["uid2", "uid3", "uid1"])
+        self.assertEqual(rows[0]["access_token"], "AT2_NEW")
 
-    @patch.object(g, "_bark", return_value=True)
+    def test_merge_accounts_keeps_pool_fallback(self):
+        env = [{"uid": "u1", "access_token": "AT_NEW", "refresh_token": "RT_NEW"}]
+        pool = [{"uid": "u1", "access_token": "AT_OLD", "refresh_token": "RT_OLD"},
+                {"uid": "u2", "access_token": "AT2", "refresh_token": "RT2"}]
+        merged = g._merge_accounts(env, pool)
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0]["fallback"], ("u1", "AT_OLD", "RT_OLD"))
+        self.assertEqual(merged[1]["uid"], "u2")
+
+    @patch.object(g, "_credits", return_value=None)
+    @patch.object(g, "_call")
+    def test_401_falls_back_to_pool_entry(self, call, credits):
+        call.side_effect = [
+            (None, 401, "令牌刷新失败", "AT_BAD", "RT_BAD"),
+            ({"today_checked_in": True, "today_credit": 25, "streak_days": 1},
+             200, None, "AT_POOL", "RT_POOL"),
+        ]
+        r = g.run_account(1, "u1", "AT_BAD", "RT_BAD",
+                          fallback=("u1", "AT_POOL", "RT_POOL"))
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["updated"]["access_token"], "AT_POOL")
+
+    @patch.object(g, "bark_notify", return_value=True)
+    @patch.object(g, "_save_pool", return_value=True)
+    @patch.object(g, "_load_pool", return_value=[])
     @patch.object(g, "run_account")
-    def test_main_multiple_accounts_audit_only(self, run_account, bark):
+    def test_main_multiple_accounts_audit_only(self, run_account, pool, save, bark):
         run_account.side_effect = [
             {"tag": "国际版账号1", "ok": True, "text": "国际版账号1：今日未签到（体检模式，不执行）"},
             {"tag": "国际版账号2", "ok": True, "text": "国际版账号2：今日已签到 · +25 积分"},
@@ -120,9 +153,11 @@ class TestGlobalCheckin(unittest.TestCase):
                             for c in run_account.call_args_list))
         bark.assert_called_once()
 
-    @patch.object(g, "_bark", return_value=True)
+    @patch.object(g, "bark_notify", return_value=True)
+    @patch.object(g, "_save_pool", return_value=True)
+    @patch.object(g, "_load_pool", return_value=[])
     @patch.object(g, "run_account")
-    def test_main_prints_no_secret(self, run_account, bark):
+    def test_main_prints_no_secret(self, run_account, pool, save, bark):
         run_account.return_value = {"tag": "国际版账号1", "ok": True,
                                     "text": "国际版账号1：签到成功 · +25 积分"}
         secret = "uid1:AT_SECRET_VALUE:RT_SECRET_VALUE"
@@ -134,6 +169,24 @@ class TestGlobalCheckin(unittest.TestCase):
         self.assertNotIn("AT_SECRET_VALUE", out)
         self.assertNotIn("RT_SECRET_VALUE", out)
         self.assertIn("签到成功", out)
+
+    def test_pool_save_load_and_encryption_roundtrip(self):
+        with tempfile.TemporaryDirectory() as d:
+            plain = os.path.join(d, "wb_intl_tokens.json")
+            enc = os.path.join(d, "wb_intl_tokens.json.enc")
+            accounts = [{"uid": "u1", "access_token": "AT_X", "refresh_token": "RT_X",
+                         "provider": "github"}]
+            with patch.object(g, "POOL_FILE", plain):
+                self.assertTrue(g._save_pool(accounts))
+                self.assertEqual(g._load_pool(), accounts)
+                self.assertEqual(os.stat(plain).st_mode & 0o777, 0o600)
+            self.assertTrue(wb_common.encrypt_store(plain, enc, "test-key-123"))
+            with open(enc, "rb") as f:
+                self.assertNotIn("AT_X", f.read().decode("latin-1"))
+            os.remove(plain)
+            self.assertTrue(wb_common.decrypt_store(enc, plain, "test-key-123"))
+            with patch.object(g, "POOL_FILE", plain):
+                self.assertEqual(g._load_pool(), accounts)
 
 
 if __name__ == "__main__":

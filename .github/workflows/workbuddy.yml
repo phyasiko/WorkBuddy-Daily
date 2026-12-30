@@ -79,13 +79,29 @@ jobs:
             fi
           fi
           if [ "$DECRYPTED" = "1" ]; then
-            echo "🔓 已解密令牌池"
+            echo "🔓 已解密国内版令牌池"
           else
             rm -f wb_refresh_tokens.json wb_refresh_tokens.json.tmp
             if [ -z "$WORKBUDDY_STORE_KEY" ]; then
               echo "::warning::未设置 WORKBUDDY_STORE_KEY，跳过旧令牌池，将由 Refresh Token Secret 自动重建"
             else
               echo "::warning::令牌池解密失败（STORE_KEY 不匹配或文件损坏），跳过旧令牌池，将由 Refresh Token Secret 自动重建"
+            fi
+          fi
+
+          # 国际版令牌池共用同一 STORE_KEY，独立密文文件，解密失败不影响国内版
+          rm -f wb_intl_tokens.json wb_intl_tokens.json.tmp
+          if [ -f wb_intl_tokens.json.enc ] && [ -n "$WORKBUDDY_STORE_KEY" ]; then
+            if openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+                 -in wb_intl_tokens.json.enc -out wb_intl_tokens.json.tmp \
+                 -pass env:WORKBUDDY_STORE_KEY 2>/dev/null \
+               && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); isinstance(d,dict) or sys.exit(1)' wb_intl_tokens.json.tmp 2>/dev/null; then
+              mv wb_intl_tokens.json.tmp wb_intl_tokens.json
+              chmod 600 wb_intl_tokens.json
+              echo "🔓 已解密国际版令牌池"
+            else
+              rm -f wb_intl_tokens.json.tmp
+              echo "::warning::国际版令牌池解密失败，将从 Secrets 重建"
             fi
           fi
 
@@ -123,6 +139,7 @@ jobs:
       - name: Run WorkBuddy (签到 · 成长任务 · 体检 · 推送)
         if: steps.config.outputs.cn == 'true'
         env:
+          WORKBUDDY_STATE_DIR: ${{ github.workspace }}
           WORKBUDDY_REFRESH_TOKEN: ${{ secrets.WORKBUDDY_REFRESH_TOKEN }}
           WORKBUDDY_REFRESH_TOKEN_1: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_1 }}
           WORKBUDDY_REFRESH_TOKEN_2: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_2 }}
@@ -148,7 +165,7 @@ jobs:
           WORKBUDDY_ACTIVITY_CHAT_FALLBACK: ${{ secrets.WORKBUDDY_ACTIVITY_CHAT_FALLBACK }}
           WORKBUDDY_NOTIFY: ${{ secrets.WORKBUDDY_NOTIFY }}
           WORKBUDDY_AUDIT_ONLY: ${{ inputs.audit_only || 'false' }}
-        run: python -u workbuddy_daily.py
+        run: python -u cn/workbuddy_daily.py
 
       # 国内版跑完后按顺序执行国际版；未配置 WORKBUDDY_GLOBAL_TOKEN 时自动跳过。
       # 国内版异常不阻断国际版（always），但环境未就绪（config 失败/取消）时不执行。
@@ -170,7 +187,7 @@ jobs:
           WORKBUDDY_GLOBAL_TOKEN_10: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_10 }}
           WORKBUDDY_GLOBAL_AUDIT_ONLY: ${{ inputs.audit_only || 'false' }}
           BARK_URL: ${{ secrets.BARK_URL }}
-        run: python -u workbuddy_global.py
+        run: python -u intl/workbuddy_global.py
 
       - name: No account configured
         if: ${{ always() && steps.config.outputs.cn != 'true' }}
@@ -210,6 +227,27 @@ jobs:
             fi
           fi
 
+          # 国际版令牌池同样只提交密文，与国内版共用 STORE_KEY
+          if [ -f wb_intl_tokens.json ] && [ -n "$WORKBUDDY_STORE_KEY" ]; then
+            NEED_ENC=1
+            if [ -f wb_intl_tokens.json.enc ]; then
+              if openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+                   -in wb_intl_tokens.json.enc -out /tmp/wb_old_intl.json \
+                   -pass env:WORKBUDDY_STORE_KEY 2>/dev/null \
+                 && cmp -s /tmp/wb_old_intl.json wb_intl_tokens.json; then
+                NEED_ENC=0
+                echo "国际版令牌池无变化，保持现有密文"
+              fi
+              rm -f /tmp/wb_old_intl.json
+            fi
+            if [ "$NEED_ENC" = "1" ]; then
+              openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 \
+                -in wb_intl_tokens.json -out wb_intl_tokens.json.enc \
+                -pass env:WORKBUDDY_STORE_KEY
+              echo "🔒 国际版令牌池已加密"
+            fi
+          fi
+
           # 心跳：首次运行或距上次心跳 >= 20 天时更新，防止 60 天无活动被停用 schedule
           mkdir -p .state
           TODAY=$(date +%F)
@@ -230,6 +268,9 @@ jobs:
 
           if [ -f wb_refresh_tokens.json.enc ]; then
             git add -f wb_refresh_tokens.json.enc
+          fi
+          if [ -f wb_intl_tokens.json.enc ]; then
+            git add -f wb_intl_tokens.json.enc
           fi
           if [ -f .state/heartbeat ]; then
             git add -f .state/heartbeat

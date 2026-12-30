@@ -6,7 +6,9 @@ import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
+import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 _TEST_STATE = tempfile.mkdtemp(prefix="workbuddy-test-state-")
 atexit.register(shutil.rmtree, _TEST_STATE, True)
