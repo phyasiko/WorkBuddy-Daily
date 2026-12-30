@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import workbuddy_global as g
+import workbuddy_global_login as gl
 import wb_common
 
 
@@ -196,6 +197,39 @@ class TestGlobalCheckin(unittest.TestCase):
         self.assertIn("冒号分段=2", out)
         self.assertNotIn("BADVALUE123456789", out)
         self.assertNotIn("u1:BADVALUE", out)
+
+    def test_two_accounts_same_jwt_header_are_not_deduped(self):
+        """两段 AT:RT 且 JWT 公共头相同时，仍须识别为两个账号。"""
+        header = "eyJhbGciOiJSUzI1NiIsImtpZCI6Im15Zk"
+        at1, rt1 = header + "_USER_ONE", "RT_ONE_LONG_ENOUGH_123456"
+        at2, rt2 = header + "_USER_TWO", "RT_TWO_LONG_ENOUGH_123456"
+        env = {"WORKBUDDY_GLOBAL_TOKEN": at1 + ":" + rt1,
+               "WORKBUDDY_GLOBAL_TOKEN_2": at2 + ":" + rt2}
+        with patch.dict(os.environ, env, clear=False):
+            rows = g._collect_env_tokens()
+        self.assertEqual(len(rows), 2)
+        self.assertNotEqual(g._acc_key(rows[0]), g._acc_key(rows[1]))
+
+    def test_login_provider_detection(self):
+        self.assertEqual(gl._detect_provider({"provider": "google"}), "google")
+        self.assertEqual(gl._detect_provider({}, {"authProvider": "GITHUB"}), "github")
+        self.assertEqual(gl._detect_provider({}, {}, {"loginType": "oauth_google"}), "google")
+        self.assertEqual(gl._detect_provider({}, {}, {}), "")
+
+    def test_login_rejects_mismatched_provider(self):
+        with patch.object(gl, "_post", side_effect=[
+                (200, {"code": 0, "data": {"state": "S", "authUrl": "https://example.invalid/login"}}),
+                (200, {"code": 0})]), \
+             patch.object(gl, "_get", side_effect=[
+                (200, {"code": 0, "data": {"access_token": "AT_FAKE", "refresh_token": "RT_FAKE"}}),
+                (200, {"code": 0, "data": {"uid": "u_fake", "provider": "github"}})]), \
+             patch.object(sys, "argv", ["x", "--provider", "google"]):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(gl.main(), 1)
+        out = buf.getvalue()
+        self.assertIn("与本次选择的「Google 账号」不符", out)
+        self.assertNotIn("AT_FAKE", out)
 
     def test_pool_save_load_and_encryption_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:

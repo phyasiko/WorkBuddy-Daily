@@ -7,6 +7,7 @@
 """
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -54,6 +55,29 @@ def _field(d, *names):
     return None
 
 
+PROVIDER_KEYS = ("provider", "loginProvider", "login_provider", "authProvider",
+                 "auth_provider", "oauthProvider", "oauth_provider", "identityProvider",
+                 "loginType", "login_type", "authType", "auth_type", "thirdParty",
+                 "third_party", "channel")
+
+
+def _detect_provider(*objs):
+    """从授权响应中识别实际登录方式，归一化为 google/github 或其他字符串。"""
+    for obj in objs:
+        if not isinstance(obj, dict):
+            continue
+        for k in PROVIDER_KEYS:
+            v = obj.get(k)
+            if isinstance(v, str) and v.strip():
+                s = v.strip().lower()
+                if "google" in s:
+                    return "google"
+                if "github" in s:
+                    return "github"
+                return s[:30]
+    return ""
+
+
 def _pick_provider(arg):
     if arg:
         return arg
@@ -95,8 +119,9 @@ def main():
         print("❌ 授权响应缺少 state")
         return 1
 
-    print("请在浏览器打开下面链接，选择「%s」完成登录：" % label)
+    print("请在浏览器打开下面链接，务必点选「%s」图标完成登录：" % label)
     print(url)
+    print("若页面自动沿用上次登录身份，请先退出再选择「%s」。" % label)
     print("\n等待授权中（最长 %d 秒）..." % args.timeout, flush=True)
 
     deadline = time.time() + args.timeout
@@ -122,6 +147,14 @@ def main():
     ad = acc.get("data") if isinstance(acc.get("data"), dict) else acc
     uid = str(_field(ad, "uid", "userId", "user_id", "id") or "")
 
+    actual = _detect_provider(data, token_data, ad)
+    if actual and actual != provider:
+        print("\n❌ 检测到实际登录方式是「%s」，与本次选择的「%s」不符，已拒绝输出令牌。" % (actual, label))
+        print("请先在浏览器彻底退出，再重新运行并点选「%s」授权。" % label)
+        return 1
+
+    fp = hashlib.sha256((uid or at).encode("utf-8")).hexdigest()[:8]
+
     if args.verify:
         h = {"Authorization": "Bearer " + at, "Accept": "application/json",
              "User-Agent": UA, "X-Domain": "workbuddy.ai"}
@@ -132,8 +165,12 @@ def main():
 
     value = "%s:%s:%s" % (uid, at, rt)
     color = (GREEN, RESET) if sys.stdout.isatty() else ("", "")
-    print("\n✅ %s登录成功。请只复制下面绿色那一行的值，填入对应的 Actions Secret：" % label)
-    print("\n" + secret_name + "\n\n")
+    print("\n✅ %s登录成功（身份指纹 %s）" % (label, fp))
+    if not actual:
+        print("服务端未返回登录方式字段，请用身份指纹核对两次登录是否为不同账号。")
+    print("\n填入 Actions Secret：")
+    print(secret_name)
+    print("\n请复制下面绿色整行（含最前面的账号ID，三段缺一不可）：")
     print("%s%s%s" % (color[0], value, color[1]))
     print("\n注意：绿色这一行含明文凭据，仅在本机终端显示，不要发到聊天或保存到文件。")
     return 0

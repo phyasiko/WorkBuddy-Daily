@@ -230,6 +230,19 @@ def _secret_names():
         "WORKBUDDY_GLOBAL_TOKEN"]
 
 
+def _account_key(uid, at, rt=""):
+    """账号唯一键：优先 uid；缺 uid 时用完整 AT+RT 哈希。
+    注意 JWT 前 24 位通常是公共 header，不能用 at[:24] 区分账号。"""
+    if uid:
+        return "u:" + str(uid)
+    return "t:" + hashlib.sha256(("%s|%s" % (at, rt)).encode("utf-8")).hexdigest()[:16]
+
+
+def _acc_key(a):
+    return _account_key(a.get("uid") or "", a.get("access_token") or "",
+                        a.get("refresh_token") or "")
+
+
 def _collect_env_tokens():
     """按 Secret 编号收集国际版账号并去重；兼容单 Secret 多行旧格式。"""
     rows = []
@@ -242,7 +255,7 @@ def _collect_env_tokens():
             rows.append((uid, at, rt, prov or ("google" if slot == 1 else "github")))
     seen, out = set(), []
     for uid, at, rt, prov in rows:
-        key = uid or at[:24]
+        key = _account_key(uid, at, rt)
         if key in seen:
             continue
         seen.add(key)
@@ -259,8 +272,8 @@ def _diagnose_secrets():
             continue
         rows = _parse_tokens(v)
         if rows:
-            for uid, at, _, _ in rows:
-                fp = hashlib.sha256((uid or at[:24]).encode("utf-8")).hexdigest()[:6]
+            for uid, at, rt, _ in rows:
+                fp = hashlib.sha256(_account_key(uid, at, rt).encode("utf-8")).hexdigest()[:6]
                 print("🔎 %s 已识别（账号指纹 %s）" % (name, fp), flush=True)
             continue
         s = re.sub(r"^[A-Za-z_][A-Za-z0-9_]*\s*=\s*", "", v).replace("：", ":")
@@ -301,21 +314,19 @@ def _save_pool(accounts):
 
 def _merge_accounts(env_rows, pool_rows):
     """Secret 显式更新优先；令牌池补充 Secret 未覆盖的账号并作为 401 回退。"""
-    def key(a):
-        return a.get("uid") or (a.get("access_token") or "")[:24]
-
-    pool_by_key = {key(a): a for a in pool_rows}
+    pool_by_key = {_acc_key(a): a for a in pool_rows}
     merged = []
     for a in env_rows:
         item = dict(a)
-        fb = pool_by_key.get(key(a))
+        fb = pool_by_key.get(_acc_key(a))
         if fb and (fb.get("access_token") != item.get("access_token")
                    or fb.get("refresh_token") != item.get("refresh_token")):
             item["fallback"] = (fb.get("uid", ""), fb.get("access_token"),
                                 fb.get("refresh_token"))
         merged.append(item)
+    env_keys = {_acc_key(x) for x in env_rows}
     for k, a in pool_by_key.items():
-        if k and k not in {key(x) for x in env_rows}:
+        if k and k not in env_keys:
             merged.append(a)
     return merged
 
@@ -387,9 +398,9 @@ def main():
             print("⚠️ " + r["text"], flush=True)
             print("::warning::" + r["text"], flush=True)
     if updated:
-        pool = {a.get("uid") or a["access_token"][:24]: a for a in _load_pool()}
+        pool = {_acc_key(a): a for a in _load_pool()}
         for u in updated:
-            pool[u.get("uid") or u["access_token"][:24]] = u
+            pool[_acc_key(u)] = u
         if _save_pool(list(pool.values())):
             print("🔒 国际版令牌池已更新（将由工作流加密回写）", flush=True)
     summary = "\n".join(r["text"] for r in results)
