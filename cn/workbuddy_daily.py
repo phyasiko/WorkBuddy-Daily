@@ -4382,6 +4382,7 @@ def run_account(idx, acc):
             queryCredits(s, _q)
             summary["credits"] = _clean_num(_q.get("total_remain", ""))
             summary["credits_before"] = _q.get("total_remain")
+            summary["credits_after"] = _q.get("total_remain")
             _p = (_json_or_empty(s.get(BASE + "/v2/activity/growth/profile",
                                         timeout=25, verify=False)).get("data") or {})
             summary["level"] = _p.get("level", "?")
@@ -4389,6 +4390,10 @@ def run_account(idx, acc):
             summary["checked_in"] = True
             # 体检模式不执行任务：完成度直接取自体检结果，避免报告出现「0/0 全部完成」
             _audit = summary.get("activity_audit") or {}
+            if str(summary.get("checkin_streak")) in ("", "None", "?", "0", "0.0"):
+                _st = (_audit.get("checkin") or {}).get("streak_days")
+                if _st not in (None, ""):
+                    summary["checkin_streak"] = _st
             _grows = _audit.get("growth") or []
             summary["done"] = sum(1 for g in _grows if g.get("state") == "已领奖")
             summary["total"] = len(_grows)
@@ -4778,23 +4783,17 @@ def build_bark_subtitle(summaries):
 
 
 def build_bark_summary(summaries):
-    """Bark 纯文本报告：与国际版同构，账号块 + 虚线分隔，手机一屏可读。"""
+    """Bark 纯文本报告：日常与体检统一版式，只报签到、积分与到期。
+
+    完整任务明细仅写入 Actions 页面摘要（build_summary），不进推送。
+    """
     ordered = sorted(summaries, key=lambda x: x.get("idx", 0))
     blocks = []
 
     for account_no, sm in enumerate(ordered):
         idx = sm.get("idx", account_no + 1)
-        audit = sm.get("activity_audit") or {}
-        grows = _notification_growth_tasks(audit)
-        if "growth" in audit:
-            done, total, _ = _growth_counts(grows)
-        else:
-            done = sm.get("done", 0) or 0
-            total = sm.get("total", 0) or 0
-
-        # 行 1：签到结论 · 连签 · 积分（本轮增量）
-        if AUDIT_ONLY:
-            head = "未签到（体检模式）" if sm.get("checked_in") is not True else "已签到"
+        if AUDIT_ONLY and sm.get("checked_in") is not True:
+            head = "未签到（体检模式）"
         elif sm.get("checked_in") is True:
             head = "已签到"
         elif sm.get("checked_in") is False:
@@ -4802,7 +4801,7 @@ def build_bark_summary(summaries):
         else:
             head = "签到状态未知"
         streak = sm.get("checkin_streak")
-        if not AUDIT_ONLY and str(streak) not in ("", "None", "?", "0", "0.0"):
+        if str(streak) not in ("", "None", "?", "0", "0.0"):
             head += " · 连签 %s 天" % streak
         before, after = sm.get("credits_before"), sm.get("credits_after")
         if isinstance(after, (int, float)):
@@ -4810,52 +4809,15 @@ def build_bark_summary(summaries):
             if isinstance(before, (int, float)) and float(after) - float(before) > 0:
                 credit_txt += " (+%s)" % _clean_num(float(after) - float(before))
         else:
-            m = re.search(r"剩余积分合计\s*([\d,.]+)", str(sm.get("credits") or ""))
+            m = re.search(r"([\d,]+(?:\.\d+)?)", str(sm.get("credits") or ""))
             credit_txt = m.group(1) if m else ""
         if credit_txt:
             head += " · 积分 %s" % credit_txt
         lines = ["账号 %d：" % idx, head]
 
-        # 行 2：积分到期（最近 2 批，每行一条）
+        # 积分到期（最近 2 批，每行一条）
         for _, text in _bark_expiry_items(sm.get("credits_expiry"))[:2]:
             lines.append(_bark_expiry_line(text))
-
-        # 日常只列真实待办；一次性任务已过滤，无项则不显示
-        pending = list(grows) if AUDIT_ONLY else [
-            g for g in grows if g.get("state") != "已领奖"]
-        if not AUDIT_ONLY and not pending and total > done:
-            pending = [task_cn(c) for c in (sm.get("rest") or [])
-                       if c not in ONETIME_TASK_CODES]
-        if pending and not AUDIT_ONLY:
-            names = [_bark_short_title(g.get("title")) if isinstance(g, dict) else str(g)
-                     for g in pending]
-            lines.append("待办：" + " · ".join(names))
-
-        if AUDIT_ONLY:
-            # 体检模式保留完整清单，便于排障
-            metrics = []
-            for k, label in (("level", "Lv."), ("energy", "能量 ")):
-                v = str(sm.get(k, "?"))
-                if v not in ("", "?", "None"):
-                    metrics.append(label + v)
-            if metrics:
-                lines.append(" · ".join(metrics))
-            buddy_line = _buddy_status_line(sm)
-            if buddy_line:
-                lines.append(buddy_line)
-            if pending:
-                lines.append("成长任务 %s/%s" % (done, total))
-                for g in pending:
-                    lines.append("· " + (_bark_short_title(g.get("title"))
-                                         if isinstance(g, dict) else str(g)))
-            ops_done = sm.get("ops_done") or []
-            if ops_done:
-                lines.append("本轮完成 %d 项" % len(ops_done))
-                lines.extend("· " + x for x in _bark_pack(ops_done))
-            retired = audit.get("retired") or []
-            if retired:
-                lines.append("已下线活动")
-                lines.extend("· " + str(x) for x in retired)
 
         blocks.append("\n".join(lines))
 

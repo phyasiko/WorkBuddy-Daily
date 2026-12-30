@@ -93,11 +93,17 @@ class NotificationTests(unittest.TestCase):
             self.assertIn(kept, text)
 
     @patch.object(wb, "AUDIT_ONLY", True)
-    def test_audit_notification_keeps_full_task_list(self):
-        text = wb.build_bark_summary([self._summary()])
-        self.assertIn("领取 Buddy", text)
-        self.assertIn("关注公众号 / 视频号", text)
-        self.assertIn("成长任务 2/3", text)
+    def test_audit_notification_uses_same_concise_format(self):
+        sm = self._summary()
+        sm["credits_expiry"] = "⏰ 01-03 到期 60 分（3 天后）"
+        sm["activity_audit"]["retired"] = ["星巴克协作"]
+        text = wb.build_bark_summary([sm])
+        for hidden in ("领取 Buddy", "关注公众号 / 视频号", "成长任务",
+                       "已下线活动", "星巴克协作", "Lv.", "雷达喵", "待办"):
+            self.assertNotIn(hidden, text)
+        self.assertIn("账号 1：", text)
+        self.assertIn("已签到", text)
+        self.assertIn("积分 01-03 到期 · 60 分（3 天后）", text)
 
     @patch.object(wb, "AUDIT_ONLY", False)
     def test_summary_is_concise_and_filtered(self):
@@ -113,14 +119,15 @@ class NotificationTests(unittest.TestCase):
         self.assertIn("今日已派", text)
 
     @patch.object(wb, "AUDIT_ONLY", False)
-    def test_real_pending_task_is_shown(self):
+    def test_pending_task_not_in_bark_notification(self):
         sm = self._summary()
         sm["activity_audit"]["growth"] = [
             {"code": "future_task", "title": "新上线任务",
              "cur": 0, "target": 1, "state": "进行中", "manual": False},
         ]
         text = wb.build_bark_summary([sm])
-        self.assertIn("待办：新上线任务", text)
+        self.assertNotIn("新上线任务", text)
+        self.assertNotIn("待办", text)
 
     @patch.object(wb, "AUDIT_ONLY", False)
     def test_only_onetime_tasks_produce_no_growth_block(self):
