@@ -161,6 +161,17 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual(wb.build_bark_title([self._summary()]),
                          "🌏 WorkBuddy 国内版")
 
+    @patch.object(wb, "AUDIT_ONLY", False)
+    def test_notify_only_uses_bark(self):
+        sm = self._summary()
+        with patch.dict(os.environ, {"WORKBUDDY_NOTIFY": "always"}, clear=False), \
+             patch.object(wb, "_bark_notify", return_value=True) as bark:
+            wb._notify_or_skip([sm])
+        bark.assert_called_once_with("🌏 WorkBuddy 国内版", wb.build_bark_summary([sm]))
+        for removed in ("send_notify", "send_notify_all", "_wxpusher_notify",
+                        "_serverchan_notify", "_wecom_notify", "_dingtalk_notify", "_ql_notify"):
+            self.assertFalse(hasattr(wb, removed), removed)
+
 
 if __name__ == "__main__":
     unittest.main()

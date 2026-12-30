@@ -7,7 +7,7 @@
 📌 这是什么
    一个脚本搞定 WorkBuddy 全部自动化：Token 自动续期、积分/用量查询、每日签到、
    成长中心任务自动领奖、互动玩法（旅行/盲盒/抽奖/兑换/补签/礼包/徽章）、活动体检、
-   多渠道推送，全部无人值守。
+   Bark 推送，全部无人值守。
 
    2026-12 核对结果：服务端成长计划任务只剩 3 项，星巴克协作（11-16 结束）与记者节
    福利（11-30 结束）已下线，旧的 23 项云端任务 / 7 项链式任务均已从本脚本移除。
@@ -20,7 +20,7 @@
    🩺 活动体检       只读盘点成长中心任务 + 每日签到状态，详情写入推送
    💰 三类查询       积分套餐（剩余/总量/已用）、用量统计、成长数据（等级/连签/能量）
    🎁 自动领奖       按进度扫描全部已达标任务并补领
-   📢 多渠道推送     PushPlus / Bark / WxPusher / Server酱 / 企业微信 / 钉钉 / 青龙默认通知
+   📢 Bark 推送       仅保留 Bark（iOS），低噪音不重复
    🧩 幂等安全       重复运行只补缺口，不会重复领取或重复操作
    🔄 API 重试       网络/5xx 自动指数退避重试，写动作间隔可调（--gap）
    🐧 青龙友好       纯 API 直接跑，无需浏览器或客户端
@@ -28,13 +28,14 @@
 🚀 使用方法（GitHub Actions，仓库当前用法）
    1. Secrets 配置 WORKBUDDY_REFRESH_TOKEN（必填，第1个账号）；多账号再加
       WORKBUDDY_REFRESH_TOKEN_2、_3…（每个 Secret 一个账号的 手机号:AT:RT）
-      + BARK_URL 等推送变量（可选）
-   2. Actions 页面点 Run workflow，或等定时计划（每天 7 个错峰时间点）
+      + BARK_URL（可选，Bark 通知）
+   2. Actions 页面点 Run workflow，或等定时计划（每天 2 个错峰时间点）
    3. 运行中日志实时输出（▶️开始 / ⏱️耗时 / 🏁总结），结束后写入 Job Summary 并推送报告
 
-🚀 使用方法（青龙面板三步）
+🚀 使用方法（青龙面板三步，仅作调度）
    1. 上传脚本     workbuddy_daily.py
    2. 设置变量     WORKBUDDY_REFRESH_TOKEN = 每行一个 "手机号:AT:RT"（多账号换行分隔）
+                   BARK_URL = 可选，Bark 通知地址
    3. 定时任务     0 7,12 * * *    日常全流程
 
 ⌨️ 命令行参数
@@ -58,17 +59,8 @@
                gift 礼包补偿 / makeup 补签 / badges 徽章 / blindbox 盲盒
                buddy_info Buddy信息 / discover 发现应用
      例：只想每天做签到+旅行 → WORKBUDDY_TASKS=checkin,travel
-   PUSHPLUS_TOKEN            【可选】PushPlus 推送（微信）
    BARK_URL                  【可选】Bark 推送（iOS），如 https://api.day.app/xxxxxxxx
-   WXPUSHER_APP_TOKEN        【可选】WxPusher 应用令牌（AT_ 开头）
-   WXPUSHER_UID              【可选】WxPusher 用户 UID（UID_ 开头，多个用逗号分隔）
-   SERVERCHAN_SENDKEY        【可选】Server酱 微信推送（免费每天 5 条）
    WORKBUDDY_NOTIFY          【可选】推送策略：always（默认）/ fail / 0 关闭
-   WECOM_WEBHOOK             【可选】企业微信群机器人
-   DINGTALK_WEBHOOK          【可选】钉钉群机器人 webhook
-   DINGTALK_SECRET           【可选】钉钉加签密钥
-   QL_CLIENT_ID/SECRET / QL_URL / QL_DIR / QL_TOKEN
-                             【可选】青龙面板默认通知
    WORKBUDDY_MAKEUP_MAX_PER_RUN   【可选】每轮最多补签几张（默认 1，最多 10）
    WORKBUDDY_BENEFIT_STATE         【可选】补偿/礼包本地期次防重文件路径
    WORKBUDDY_SIGN_RETRY            【可选】签到瞬时失败补签状态文件路径
@@ -113,7 +105,7 @@
    · 凭据失效隔离：AT/RT 过期或格式错只跳过该账号，不整轮崩溃
    · 瞬时错误重试：网络与 5xx 做有界重试；签到 10001「稍后重试」跨进程排队补签
    · 凭据体检：续期前检查 RT/AT 结构与签发域，提前提示粘错/截断
-   · 推送渠道：配了哪个推哪个；Server酱兼容 sctp 方糖通道；青龙兼容新旧两种通知接口
+   · 推送渠道：仅 Bark；未配置 BARK_URL 时静默跳过，失败不中断任务
    · 数据文件：wb_refresh_tokens.json 等自动生成，无需手动管理
 
 📄 依赖：requests（pip3 install requests）
@@ -123,7 +115,7 @@
 """
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 根目录公共模块
-import re, json, math, time, uuid, base64, hashlib, hmac, threading, datetime
+import re, json, math, time, uuid, base64, hashlib, threading, datetime
 from contextlib import contextmanager
 import errno
 import requests
@@ -4648,58 +4640,6 @@ def build_summary(summaries):
     return chr(10).join(lines)
 
 
-_BARK_GROW_MARK = {
-    "已领奖": "✅", "已达标待领": "🎁", "进行中": "⏳",
-    "未接受": "⬜", "未解锁": "🔒",
-}
-_BARK_GROW_ORDER = {"已达标待领": 0, "进行中": 1, "未接受": 2, "未解锁": 3, "已领奖": 4}
-
-
-def _bark_width(text):
-    """估算手机通知正文宽度：半角字符=1，中文/全角符号/emoji=2。"""
-    w = 0
-    for ch in str(text or ""):
-        o = ord(ch)
-        if o < 0x2E80 or ch in "·—…":
-            w += 1
-        else:
-            w += 2
-    return w
-
-
-def _bark_pack(items, max_width=34, sep=" · "):
-    """按宽度把短语打包成多行：只在短语边界换行，避免手机端把词从中间折断。"""
-    lines, cur = [], ""
-    for item in items:
-        item = str(item or "").strip()
-        if not item:
-            continue
-        if not cur:
-            cur = item
-        elif _bark_width(cur + sep + item) <= max_width:
-            cur = cur + sep + item
-        else:
-            lines.append(cur)
-            cur = item
-    if cur:
-        lines.append(cur)
-    return lines
-
-
-def _bark_short_title(title):
-    """成长任务标题压缩成适合通知一行展示的短名。"""
-    t = str(title or "").strip()
-    for old, new in (
-        ("关注「腾讯 WorkBuddy」公众号与视频号", "关注公众号/视频号"),
-        ("体验 WorkBuddy「发现应用」", "体验发现应用"),
-        ("体验「发现应用」", "体验发现应用"),
-        ("领取一只 Buddy", "领取 Buddy"),
-        ("领取一只", "领取"),
-    ):
-        t = t.replace(old, new)
-    return t
-
-
 def _bark_expiry_items(expiry):
     """把 credits_expiry 拆成 [(排序键, 短文本)]，按到期先后排列。"""
     items = []
@@ -4759,29 +4699,6 @@ def build_bark_title(summaries):
     return "🌏 WorkBuddy 国内版"
 
 
-def build_bark_subtitle(summaries):
-    """Bark 通知副标题：积分 / 成长任务 / 时间。"""
-    if len(summaries) != 1:
-        vals = [x.get("credits_after") for x in summaries
-                if isinstance(x.get("credits_after"), (int, float))]
-        part = ("积分合计 %s · " % _clean_num(sum(vals))) if vals else ""
-        return "%s%d 个账号 · %s" % (part, len(summaries), time.strftime("%m-%d %H:%M"))
-    sm = summaries[0]
-    parts = []
-    after = sm.get("credits_after")
-    if isinstance(after, (int, float)):
-        parts.append("积分 %s" % _clean_num(after))
-    audit = sm.get("activity_audit") or {}
-    if "growth" in audit:
-        d, t, _ = _growth_counts(_notification_growth_tasks(audit))
-    else:
-        d, t = sm.get("done", 0) or 0, sm.get("total", 0) or 0
-    if t:
-        parts.append("成长 %s/%s" % (d, t))
-    parts.append(time.strftime("%m-%d %H:%M"))
-    return " · ".join(parts)
-
-
 def build_bark_summary(summaries):
     """Bark 纯文本报告：日常与体检统一版式，只报签到、积分与到期。
 
@@ -4824,42 +4741,13 @@ def build_bark_summary(summaries):
     return ("\n" + DIVIDER + "\n").join(blocks)
 
 
-# ---------- 推送通知（内置 PushPlus + Bark，无需外部模块） ----------
-def _wecom_notify(title, content):
-    """企业微信群机器人推送；未配置 WECOM_WEBHOOK 则跳过。
-
-    WECOM_WEBHOOK 支持两种形态：
-      · 完整 webhook URL：https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxx
-      · 仅 key：xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx（自动补全 URL）
-    企业微信 text 消息上限 2048 字节，超长自动截断。
-    """
-    raw = os.environ.get("WECOM_WEBHOOK", "").strip()
-    if not raw:
-        return False
-    url = raw if raw.startswith("http") else (
-        "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=" + raw)
-    msg = "%s\n%s" % (title, content)
-    if len(msg.encode("utf-8")) > 2000:
-        msg = msg.encode("utf-8")[:1900].decode("utf-8", "ignore") + "\n...(内容过长已截断)"
-    try:
-        s = requests.Session(); s.trust_env = False
-        r = s.post(url, json={"msgtype": "text", "text": {"content": msg}},
-                   timeout=20, verify=False)
-        d = r.json()
-        if d.get("errcode") == 0:
-            print("📢 企业微信推送成功")
-            return True
-        print("📢 企业微信推送失败: %s" % str(d.get("errmsg", ""))[:80])
-    except Exception as e:
-        print("📢 企业微信异常: %s" % str(e)[:80])
-    return False
-
-
+# ---------- Bark 推送（唯一通知渠道，无需外部模块） ----------
 def _bark_notify(title, content, subtitle=""):
     """Bark 推送（iOS）；未配置 BARK_URL 则跳过。直接 POST 到 BARK_URL（/:device_key 路由），
     不加 /push 后缀——bark-server 会把 URL 路径第二段解析为 body 参数覆盖 JSON。"""
     url = os.environ.get("BARK_URL", "").strip().rstrip("/")
     if not url:
+        print("ℹ️ 未配置 BARK_URL，跳过 Bark 推送")
         return False
     try:
         s = requests.Session(); s.trust_env = False
@@ -4871,242 +4759,10 @@ def _bark_notify(title, content, subtitle=""):
         if d.get("code") == 200:
             print("📢 Bark 推送成功")
             return True
-        print("📢 Bark 推送失败: %s" % str(d.get("message", ""))[:80])
+        print("::warning::Bark 推送失败: %s" % str(d.get("message", ""))[:80])
     except Exception as e:
-        print("📢 Bark 异常: %s" % str(e)[:80])
+        print("::warning::Bark 异常: %s" % str(e)[:80])
     return False
-
-
-def _wxpusher_notify(title, content):
-    """WxPusher 推送（微信）；未配置 WXPUSHER_APP_TOKEN / WXPUSHER_UID 则跳过。
-
-    与其它渠道并列，配了就推。UID 支持多个（逗号/分号分隔）。
-    注：接口外层 code=1000 仅表示「受理成功」，实际送达要看 data[] 里每个 uid 的状态码，
-    因此这里要求至少一个接收人 code=1000 才算推送成功。
-    """
-    token = os.environ.get("WXPUSHER_APP_TOKEN", "").strip()
-    uids = [u.strip() for u in re.split(r"[,;，\s]+", os.environ.get("WXPUSHER_UID", "")) if u.strip()]
-    if not token or not uids:
-        return False
-    try:
-        s = requests.Session(); s.trust_env = False
-        r = s.post("https://wxpusher.zjiecode.com/api/send/message",
-                   json={"appToken": token, "content": content, "summary": title[:100],
-                         "contentType": 1, "uids": uids, "verifyPayType": 0},
-                   timeout=20, verify=False)
-        d = r.json()
-        if d.get("code") == 1000:
-            items = d.get("data") or []
-            ok = [x for x in items if x.get("code") == 1000]
-            if ok:
-                print("📢 WxPusher 推送成功（%d/%d 个接收人）" % (len(ok), len(uids)))
-                return True
-            why = "；".join(sorted({str(x.get("status") or x.get("code"))[:80] for x in items}))
-            print("📢 WxPusher 未送达: %s" % (why[:120] or "无明细"))
-            return False
-        print("📢 WxPusher 推送失败: %s" % str(d.get("msg", ""))[:80])
-    except Exception as e:
-        print("📢 WxPusher 异常: %s" % str(e)[:80])
-    return False
-
-
-def send_notify(title, content):
-    """PushPlus 推送；未配置 PUSHPLUS_TOKEN 则跳过"""
-    token = os.environ.get("PUSHPLUS_TOKEN", "").strip()
-    if not token:
-        return False
-    # 内容过长时截断（PushPlus 上限约 2 万字）
-    if len(content) > 18000:
-        content = content[:18000] + "\n...(内容过长已截断)"
-    try:
-        s = requests.Session(); s.trust_env = False
-        r = s.post("https://www.pushplus.plus/send",
-                   json={"token": token, "title": title, "content": content, "template": "txt"},
-                   timeout=20, verify=False)
-        d = r.json()
-        if d.get("code") == 200:
-            print("📢 推送成功")
-            return True
-        print("📢 推送失败: %s" % str(d.get("msg", ""))[:80])
-    except Exception as e:
-        print("📢 推送异常: %s" % str(e)[:80])
-    return False
-
-
-def _dingtalk_notify(title, content):
-    """钉钉群机器人；未配置 DINGTALK_WEBHOOK 则跳过。
-
-    · 关键词模式：机器人安全设置选「自定义关键词」时，标题里带该词即可
-    · 加签模式：另配 DINGTALK_SECRET，自动拼 timestamp + sign（HMAC-SHA256→Base64→URL 编码）
-    """
-    url = os.environ.get("DINGTALK_WEBHOOK", "").strip()
-    if not url:
-        return False
-    secret = os.environ.get("DINGTALK_SECRET", "").strip()
-    try:
-        if secret:
-            ts = str(int(time.time() * 1000))
-            sign = base64.b64encode(hmac.new(secret.encode("utf-8"),
-                                             ("%s\n%s" % (ts, secret)).encode("utf-8"),
-                                             hashlib.sha256).digest())
-            url = "%s%stimestamp=%s&sign=%s" % (url, "&" if "?" in url else "?", ts,
-                                            requests.utils.quote(sign))
-        s = requests.Session(); s.trust_env = False
-        r = s.post(url, json={"msgtype": "text", "text": {"content": "%s\n%s" % (title, content)}},
-                   timeout=20, verify=False)
-        d = r.json()
-        if d.get("errcode") == 0:
-            print("📢 钉钉推送成功")
-            return True
-        print("📢 钉钉推送失败: %s" % str(d.get("errmsg", ""))[:80])
-    except Exception as e:
-        print("📢 钉钉异常: %s" % str(e)[:80])
-    return False
-
-
-def _serverchan_notify(title, content):
-    """Server酱 推送（微信）；未配置 SERVERCHAN_SENDKEY 则跳过。
-
-    · SendKey 以 sctp 开头的是「方糖」专属通道，需走 https://{uid}.push.ft07.com/send/{key}.send
-      （uid 取 SendKey 里 sctp 与 t 之间的数字）；其余走 sctapi.ftqq.com/{key}.send
-    · title 不能含换行，先压成单行；desp 支持 Markdown，原样发
-    · 免费额度每天 5 条，脚本只在收尾汇总推一条，别挪到循环里
-    """
-    key = os.environ.get("SERVERCHAN_SENDKEY", "").strip()
-    if not key:
-        return False
-    if key.startswith("sctp"):
-        uid = re.sub(r"^sctp(\d+)t.*$", r"\1", key)
-        url = "https://%s.push.ft07.com/send/%s.send" % (uid, key)
-    else:
-        url = "https://sctapi.ftqq.com/%s.send" % key
-    title = re.sub(r"[\r\n]+", " ", title).strip()   # title 不允许换行
-    if len(content) > 30000:
-        content = content[:30000] + "\n...(内容过长已截断)"
-    try:
-        s = requests.Session(); s.trust_env = False
-        r = s.post(url, data={"title": title, "desp": content}, timeout=20, verify=False)
-        d = r.json()
-        if d.get("code") == 0:
-            print("📢 Server酱 推送成功")
-            return True
-        print("📢 Server酱 推送失败: %s" % str(d.get("message", ""))[:80])
-    except Exception as e:
-        print("📢 Server酱 异常: %s" % str(e)[:80])
-    return False
-
-
-def _ql_base():
-    """青龙面板地址：QL_URL / QL_BASE_URL 显式指定，默认本机 5700。"""
-    return (os.environ.get("QL_URL", "").strip() or os.environ.get("QL_BASE_URL", "").strip()
-            or "http://127.0.0.1:5700").rstrip("/")
-
-
-def _ql_open_token():
-    """新版青龙（2.18+ 不再写 auth.json）：用「应用授权」的 client_id/secret 换令牌。
-
-    面板 → 应用授权 → 新建应用（勾选 system 权限）→ 拿 client_id / client_secret，
-    存两个环境变量 QL_CLIENT_ID / QL_CLIENT_SECRET 即可（青龙里直接建同名变量）。
-    令牌 30 天有效，这里每次运行现换一个新的，不存在过期问题。
-    """
-    cid = os.environ.get("QL_CLIENT_ID", "").strip()
-    sec = os.environ.get("QL_CLIENT_SECRET", "").strip()
-    if not (cid and sec):
-        return ""
-    try:
-        s = requests.Session(); s.trust_env = False
-        r = s.get(_ql_base() + "/open/auth/token",
-                  params={"client_id": cid, "client_secret": sec}, timeout=15, verify=False)
-        return ((r.json() or {}).get("data") or {}).get("token", "")
-    except Exception:
-        return ""
-
-
-def _ql_notify(title, content):
-    """青龙面板自带的默认通知渠道（面板里配好的那种）。
-
-    两种鉴权都支持，自动选：
-      ① 新版：应用授权 QL_CLIENT_ID / QL_CLIENT_SECRET（青龙 2.18+ 不再写 auth.json）
-         → GET /open/auth/token 换令牌 → PUT /open/system/notify（应用需勾选 system 权限）
-      ② 旧版：QL_TOKEN 变量，或读 $QL_DIR/config/auth.json（2.18 前）与
-         $QL_DIR/data/config/auth.json（2.18+ 数据目录）里的面板 token → /api/system/notify
-
-    旧版路由各版本不一（/api/system/notify 与 /api/system/message 都出现过），逐个试；
-    鉴权先试 Authorization 头、再试 ?token= 查询参数。全程失败只打一行提示。
-    可用 QL_DIR / QL_URL / QL_TOKEN / QL_CLIENT_ID / QL_CLIENT_SECRET 显式指定。
-    """
-    payload = {"title": title, "content": content}
-    base = _ql_base()
-    # ① 新版：应用授权（client_id / client_secret）
-    open_tok = _ql_open_token()
-    if open_tok:
-        try:
-            s = requests.Session(); s.trust_env = False
-            r = s.put(base + "/open/system/notify", json=payload,
-                      headers={"Authorization": "Bearer " + open_tok}, timeout=20, verify=False)
-            d = r.json() if r.content else {}
-            if r.status_code == 200 and str(d.get("code")) in ("200", "0"):
-                print("📢 青龙通知推送成功（应用授权）")
-                return True
-            print("📢 青龙通知（应用授权）失败：HTTP %s %s（检查应用是否勾选 system 权限）"
-                  % (r.status_code, str(d.get("message") or d.get("msg") or "")[:80]))
-        except Exception as e:
-            print("📢 青龙通知（应用授权）异常: %s" % str(e)[:80])
-    # ② 旧版：QL_TOKEN，或 auth.json（兼容 2.18 前后的两种数据目录）
-    ql_dir = os.environ.get("QL_DIR", "").strip() or "/ql"
-    token = os.environ.get("QL_TOKEN", "").strip()
-    if not token:
-        for rel in (os.path.join("config", "auth.json"),
-                    os.path.join("data", "config", "auth.json")):
-            try:
-                token = json.load(open(os.path.join(ql_dir, rel),
-                                         encoding="utf-8")).get("token", "")
-                if token:
-                    break
-            except Exception:
-                token = ""
-    if not token:
-        return False          # 非青龙环境（或未配置授权）：静默跳过，不算失败
-    for path in ("/api/system/notify", "/api/system/message"):
-        for use_query in (False, True):
-            try:
-                s = requests.Session(); s.trust_env = False
-                url = base + path + (("?token=" + token) if use_query else "")
-                hdrs = {} if use_query else {"Authorization": "Bearer " + token}
-                r = s.post(url, json=payload, headers=hdrs, timeout=20, verify=False)
-                d = r.json() if r.content else {}
-                if r.status_code == 200 and str(d.get("code")) in ("200", "0"):
-                    print("📢 青龙通知推送成功")
-                    return True
-            except Exception:
-                continue
-    print("📢 青龙通知推送失败（面板可能未配置通知渠道或路由不同；新版面板请到「应用授权」建应用，"
-          "配 QL_CLIENT_ID + QL_CLIENT_SECRET（需勾选 system 权限）；旧版可配 QL_TOKEN / QL_URL）")
-    return False
-
-
-def send_notify_all(title, content, bark_content=None, bark_title=None, bark_subtitle=None):
-    """推送到所有已配置渠道；Bark 可使用独立的短格式，其余渠道保持原摘要。"""
-    results = [send_notify(title, content),        # PushPlus
-               _bark_notify(bark_title or title,
-                            bark_content if bark_content is not None else content,
-                            subtitle=bark_subtitle or ""),  # Bark
-               _wxpusher_notify(title, content),   # WxPusher (微信)
-               _serverchan_notify(title, content),  # Server酱
-               _wecom_notify(title, content),      # 企业微信
-               _dingtalk_notify(title, content),   # 钉钉
-               _ql_notify(title, content)]         # 青龙默认通知
-    if not any(results):
-        configured = any(os.environ.get(k, "").strip() for k in (
-            "PUSHPLUS_TOKEN", "BARK_URL", "WXPUSHER_APP_TOKEN", "SERVERCHAN_SENDKEY",
-            "WECOM_WEBHOOK", "DINGTALK_WEBHOOK"))
-        if configured:
-            print("::warning::已配置的推送渠道本轮全部发送失败，请查看上方推送日志定位原因")
-        else:
-            print("ℹ️ 未配置推送渠道（PUSHPLUS_TOKEN / BARK_URL / WXPUSHER_APP_TOKEN+WXPUSHER_UID / "
-                  "SERVERCHAN_SENDKEY / WECOM_WEBHOOK / DINGTALK_WEBHOOK / "
-                  "青龙应用授权 QL_CLIENT_ID+QL_CLIENT_SECRET 任选其一）")
-    return any(results)
 
 
 def run_sign_retry_only():
@@ -5205,7 +4861,7 @@ def main():
             all_msgs.extend(msgs_part)
             summaries.append(sm)
             time.sleep(2)
-    # 推送摘要（完整日志见青龙日志/控制台）
+    # 推送摘要（完整日志见 Actions 日志/控制台）
     _notify_or_skip(summaries)
     print("🏁 本次运行完成，总用时 %.1f 秒" % (time.time() - started_at), flush=True)
 
@@ -5251,14 +4907,7 @@ def _notify_or_skip(summaries):
     if mode == "fail" and _notify_ok(summaries) and not AUDIT_ONLY:
         print("ℹ️ 本轮无异常，按 WORKBUDDY_NOTIFY=fail 跳过推送")
         return
-    bark_title = build_bark_title(summaries)
-    send_notify_all(
-        title,
-        report,
-        bark_content=build_bark_summary(summaries),
-        bark_title=bark_title,
-        bark_subtitle="",
-    )
+    _bark_notify(build_bark_title(summaries), build_bark_summary(summaries))
 
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
