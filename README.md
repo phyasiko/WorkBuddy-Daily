@@ -60,5 +60,3 @@ python intl/workbuddy_global_login.py --provider github   # 国际版 GitHub →
 | `.github/workflows/workbuddy.yml` | 定时/手动工作流与加密状态回写 |
 | `wb_refresh_tokens.json.enc` / `wb_intl_tokens.json.enc` | 国内 / 国际版令牌池密文（明文不落仓库） |
 | `.state/heartbeat` | 仓库活跃心跳 |
-
-基于 [L0NE-6/WorkBuddy-Daily](https://github.com/L0NE-6/WorkBuddy-Daily) 修改，沿用 MIT License，详见 `LICENSE`、`NOTICE.md`。
