@@ -16,6 +16,8 @@ import requests
 BASE = "https://www.workbuddy.ai"
 UA = "CLI/2.63.2 CodeBuddy/2.63.2"
 TIMEOUT = 20
+GREEN = "\033[32m"
+RESET = "\033[0m"
 PROVIDERS = {
     "google": ("Google 账号", "WORKBUDDY_GLOBAL_TOKEN"),
     "github": ("GitHub 账号", "WORKBUDDY_GLOBAL_TOKEN_2"),
@@ -128,9 +130,12 @@ def main():
         st, res = _post("/v2/billing/meter/checkin-activity-status", {}, headers=h)
         print("只读签到状态校验：HTTP %d" % st)
 
-    print("\n✅ %s登录成功。请把下面这一行的值填入 Actions Secret `%s`：" % (label, secret_name))
-    print("%s=%s:%s:%s" % (secret_name, uid, at, rt))
-    print("\n注意：该行含明文凭据，仅在本机终端显示，不要发到聊天或保存到文件。")
+    value = "%s:%s:%s" % (uid, at, rt)
+    color = (GREEN, RESET) if sys.stdout.isatty() else ("", "")
+    print("\n✅ %s登录成功。请只复制下面绿色那一行的值，填入对应的 Actions Secret：" % label)
+    print("\n" + secret_name + "\n\n")
+    print("%s%s%s" % (color[0], value, color[1]))
+    print("\n注意：绿色这一行含明文凭据，仅在本机终端显示，不要发到聊天或保存到文件。")
     return 0
 
 
