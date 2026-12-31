@@ -440,7 +440,8 @@ def run_account(idx, uid, at, rt, audit_only=False, fallback=None):
     if claimed_now:
         if isinstance(before_balance, (int, float)) and isinstance(balance, (int, float)):
             gain = max(0.0, round(float(balance) - float(before_balance), 2))
-        else:
+        # 余额接口可能延迟同步：本次签到成功且余额未变化时回退到 today_credit
+        if gain <= 0:
             gain = float(credit or 0)
     credit_part = " (+%s)" % _fmt_amount(gain) if gain > 0 else ""
     if not checked_in and audit_only:
