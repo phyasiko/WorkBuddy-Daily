@@ -409,11 +409,15 @@ def run_account(idx, uid, at, rt, audit_only=False, fallback=None):
     credit = _field(st, "today_credit", "todayCredit", "daily_credit", "dailyCredit")
     streak = _as_int(_field(st, "streak_days", "streakDays"))
     checked_in = already
+    # 积分增量与国内版一致：只看「本次运行」前后余额差；今日已签到时不再显示 (+N)
+    claimed_now = False
+    before_balance = None
     if already:
-        credit = _as_int(credit) if credit is not None else 0
+        credit = 0
     elif audit_only:
         credit = 0
     else:
+        before_balance = _resource(uid, at, rt).get("balance")
         res, status, err, at, rt = _call(EP_CHECKIN, uid, at, rt)
         if err:
             msg = "%s：签到失败（%s）" % (tag, redact(err))
@@ -422,6 +426,7 @@ def run_account(idx, uid, at, rt, audit_only=False, fallback=None):
             msg = "%s：签到未执行（%s）" % (
                 tag, redact(res.get("message") or "已签到"))[:120]
             return {"tag": tag, "ok": False, "lines": [msg], "text": msg}
+        claimed_now = True
         checked_in = True
         st2, _, _, _, _ = _status(uid, at, rt)
         if isinstance(st2, dict):
@@ -431,7 +436,13 @@ def run_account(idx, uid, at, rt, audit_only=False, fallback=None):
     resource = _resource(uid, at, rt)
     balance = resource.get("balance")
     btext = _fmt_amount(balance) if balance is not None else "—"
-    credit_part = " (+%d)" % credit if credit else ""
+    gain = 0.0
+    if claimed_now:
+        if isinstance(before_balance, (int, float)) and isinstance(balance, (int, float)):
+            gain = max(0.0, round(float(balance) - float(before_balance), 2))
+        else:
+            gain = float(credit or 0)
+    credit_part = " (+%s)" % _fmt_amount(gain) if gain > 0 else ""
     if not checked_in and audit_only:
         line1 = "未签到（体检模式）· 连签 %d 天" % streak
         if balance is not None:

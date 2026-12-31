@@ -38,7 +38,8 @@ class TestGlobalCheckin(unittest.TestCase):
                               "streak_days": 4}, 200, None, "AT1", "RT1")
         r = g.run_account(1, "uid1", "AT1", "RT1")
         self.assertTrue(r["ok"])
-        self.assertIn("已签到 · 连签 4 天 · 积分 320.5 (+25)", r["text"])
+        self.assertIn("已签到 · 连签 4 天 · 积分 320.5", r["text"])
+        self.assertNotIn("(+", r["text"])
         self.assertIn("积分无到期记录", r["text"])
         self.assertEqual(call.call_count, 1)
         self.assertEqual(call.call_args[0][0], g.EP_STATUS)
@@ -54,21 +55,48 @@ class TestGlobalCheckin(unittest.TestCase):
         self.assertEqual(call.call_count, 1)
         self.assertEqual(call.call_args[0][0], g.EP_STATUS)
 
-    @patch.object(g, "_resource", return_value=empty_resource)
+    @patch.object(g, "_resource")
     @patch.object(g, "_call")
     def test_checkin_claims_and_reads_back(self, call, resource):
         call.side_effect = [
             ({"today_checked_in": False}, 200, None, "AT1", "RT1"),
             ({"success": True}, 200, None, "AT1", "RT1"),
-            ({"today_checked_in": True, "today_credit": 50, "streak_days": 7},
+            ({"today_checked_in": True, "today_credit": 25, "streak_days": 7},
              200, None, "AT1", "RT1"),
+        ]
+        resource.side_effect = [
+            {"balance": 300, "expiry": [], "has_data": True},
+            {"balance": 350, "expiry": [], "has_data": True},
         ]
         r = g.run_account(1, "uid1", "AT1", "RT1")
         self.assertTrue(r["ok"])
-        self.assertIn("已签到 · 连签 7 天 · 积分 — (+50)", r["text"])
+        self.assertIn("已签到 · 连签 7 天 · 积分 350 (+50)", r["text"])
         self.assertIn("连签 7 天", r["text"])
         self.assertEqual([c[0][0] for c in call.call_args_list],
                          [g.EP_STATUS, g.EP_CHECKIN, g.EP_STATUS])
+
+    @patch.object(g, "_resource")
+    @patch.object(g, "_call")
+    def test_repeat_run_after_checkin_shows_no_gain(self, call, resource):
+        """首次签到显示本次入账，重复运行即使 today_credit 仍为 25 也不再显示 (+N)。"""
+        call.side_effect = [
+            ({"today_checked_in": False}, 200, None, "AT1", "RT1"),
+            ({"success": True}, 200, None, "AT1", "RT1"),
+            ({"today_checked_in": True, "today_credit": 25, "streak_days": 2},
+             200, None, "AT1", "RT1"),
+            ({"today_checked_in": True, "today_credit": 25, "streak_days": 2},
+             200, None, "AT1", "RT1"),
+        ]
+        resource.side_effect = [
+            {"balance": 375, "expiry": [], "has_data": True},
+            {"balance": 400, "expiry": [], "has_data": True},
+            {"balance": 400, "expiry": [], "has_data": True},
+        ]
+        first = g.run_account(1, "uid1", "AT1", "RT1")
+        second = g.run_account(1, "uid1", "AT1", "RT1")
+        self.assertIn("积分 400 (+25)", first["text"])
+        self.assertIn("已签到 · 连签 2 天 · 积分 400", second["text"])
+        self.assertNotIn("(+", second["text"])
 
     @patch.object(g, "_post")
     def test_401_refreshes_once_and_retries(self, post):
