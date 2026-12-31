@@ -93,15 +93,18 @@ class TestGlobalCheckin(unittest.TestCase):
             {"balance": 400, "expiry": [], "has_data": True},
         ]
         first = g.run_account(1, "uid1", "AT1", "RT1")
+        call.reset_mock()
         second = g.run_account(1, "uid1", "AT1", "RT1")
         self.assertIn("积分 400 (+25)", first["text"])
         self.assertIn("已签到 · 连签 2 天 · 积分 400", second["text"])
         self.assertNotIn("(+", second["text"])
+        # 已签到时只查状态，不调用签到接口
+        self.assertEqual([c[0][0] for c in call.call_args_list], [g.EP_STATUS])
 
     @patch.object(g, "_resource")
     @patch.object(g, "_call")
-    def test_checkin_credit_fallback_when_balance_delayed(self, call, resource):
-        """签到成功但余额接口尚未同步时，仍用 today_credit 显示本次增量。"""
+    def test_checkin_no_gain_when_balance_unchanged(self, call, resource):
+        """只按余额差显示增量：即使 today_credit 为 25，余额未涨也不显示 (+N)。"""
         call.side_effect = [
             ({"today_checked_in": False}, 200, None, "AT1", "RT1"),
             ({"success": True}, 200, None, "AT1", "RT1"),
@@ -113,7 +116,8 @@ class TestGlobalCheckin(unittest.TestCase):
             {"balance": 375, "expiry": [], "has_data": True},
         ]
         r = g.run_account(1, "uid1", "AT1", "RT1")
-        self.assertIn("已签到 · 连签 1 天 · 积分 375 (+25)", r["text"])
+        self.assertIn("已签到 · 连签 1 天 · 积分 375", r["text"])
+        self.assertNotIn("(+", r["text"])
 
     @patch.object(g, "_post")
     def test_401_refreshes_once_and_retries(self, post):

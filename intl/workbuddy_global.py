@@ -406,17 +406,12 @@ def run_account(idx, uid, at, rt, audit_only=False, fallback=None):
         msg = "%s：签到状态查询失败（%s）" % (tag, redact(err))
         return {"tag": tag, "ok": False, "lines": [msg], "text": msg}
     already = bool(_field(st, "today_checked_in", "todayCheckedIn"))
-    credit = _field(st, "today_credit", "todayCredit", "daily_credit", "dailyCredit")
     streak = _as_int(_field(st, "streak_days", "streakDays"))
     checked_in = already
-    # 积分增量与国内版一致：只看「本次运行」前后余额差；今日已签到时不再显示 (+N)
+    # 积分增量与国内版一致：只看「本次运行」签到前后的余额差；今日已签到时不再显示 (+N)
     claimed_now = False
     before_balance = None
-    if already:
-        credit = 0
-    elif audit_only:
-        credit = 0
-    else:
+    if not already and not audit_only:
         before_balance = _resource(uid, at, rt).get("balance")
         res, status, err, at, rt = _call(EP_CHECKIN, uid, at, rt)
         if err:
@@ -431,18 +426,12 @@ def run_account(idx, uid, at, rt, audit_only=False, fallback=None):
         st2, _, _, _, _ = _status(uid, at, rt)
         if isinstance(st2, dict):
             streak = _as_int(_field(st2, "streak_days", "streakDays")) or streak
-            credit = _field(st2, "today_credit", "todayCredit", "daily_credit", "dailyCredit") or credit
-        credit = _as_int(credit) if credit is not None else 0
     resource = _resource(uid, at, rt)
     balance = resource.get("balance")
     btext = _fmt_amount(balance) if balance is not None else "—"
     gain = 0.0
-    if claimed_now:
-        if isinstance(before_balance, (int, float)) and isinstance(balance, (int, float)):
-            gain = max(0.0, round(float(balance) - float(before_balance), 2))
-        # 余额接口可能延迟同步：本次签到成功且余额未变化时回退到 today_credit
-        if gain <= 0:
-            gain = float(credit or 0)
+    if claimed_now and isinstance(before_balance, (int, float)) and isinstance(balance, (int, float)):
+        gain = max(0.0, round(float(balance) - float(before_balance), 2))
     credit_part = " (+%s)" % _fmt_amount(gain) if gain > 0 else ""
     if not checked_in and audit_only:
         line1 = "未签到（体检模式）· 连签 %d 天" % streak
