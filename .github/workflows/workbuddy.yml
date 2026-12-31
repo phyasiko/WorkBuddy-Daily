@@ -45,14 +45,6 @@ jobs:
       - name: Install deps
         run: pip install requests
 
-      - name: Restore benefit guard
-        uses: actions/cache@v4
-        with:
-          path: workbuddy_benefit_state.json
-          key: workbuddy-benefit-state-${{ github.run_id }}
-          restore-keys: |
-            workbuddy-benefit-state-
-
       # 公开仓库不保存任何明文凭据：
       # 令牌池在仓库中只以 AES 加密文件 wb_refresh_tokens.json.enc 存在，
       # 解密密钥仅保存在 Actions Secret（WORKBUDDY_STORE_KEY）。

@@ -392,6 +392,43 @@ class TestGlobalCheckin(unittest.TestCase):
         self.assertEqual(g.build_notification(results, audit_only=True)[0],
                          "🌍 WorkBuddy 国际版")
 
+    @patch.object(g.time, "sleep")
+    @patch.object(g._SESSION, "post")
+    def test_post_retries_5xx_but_not_4xx(self, post, sleep):
+        ok = type("R", (), {"status_code": 200, "json": lambda self: {"code": 0, "data": {"x": 1}}})
+        bad = type("R", (), {"status_code": 400, "json": lambda self: {"code": 0, "data": {}}})
+        srv = type("R", (), {"status_code": 503, "json": lambda self: {}})
+        post.side_effect = [srv(), ok()]
+        data, status, err = g._post(g.EP_STATUS, {}, {})
+        self.assertIsNone(err)
+        self.assertEqual(status, 200)
+        self.assertEqual(data, {"x": 1})
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(sleep.call_count, 1)
+
+        post.reset_mock()
+        sleep.reset_mock()
+        post.side_effect = None
+        post.return_value = bad()
+        _, status, err = g._post(g.EP_STATUS, {}, {})
+        self.assertEqual(status, 400)
+        self.assertIsNone(err)
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(sleep.call_count, 0)
+
+    @patch.object(wb_common.requests, "post")
+    def test_bark_notify_checks_business_code(self, post):
+        ok = type("R", (), {"status_code": 200, "json": lambda self: {"code": 200}})
+        biz_fail = type("R", (), {"status_code": 200, "json": lambda self: {"code": 500}})
+        plain = type("R", (), {"status_code": 200, "json": lambda self: (_ for _ in ()).throw(ValueError())})
+        with patch.dict(os.environ, {"BARK_URL": "https://api.day.app/DEMOKEY"}):
+            post.return_value = ok()
+            self.assertTrue(wb_common.bark_notify("t", "b"))
+            post.return_value = biz_fail()
+            self.assertFalse(wb_common.bark_notify("t", "b"))
+            post.return_value = plain()
+            self.assertTrue(wb_common.bark_notify("t", "b"))
+
 
 if __name__ == "__main__":
     unittest.main()

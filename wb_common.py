@@ -85,6 +85,12 @@ def bark_notify(title, body, url=None, subtitle=None, group="WorkBuddy"):
         payload["subtitle"] = subtitle
     try:
         r = requests.post(url, json=payload, timeout=15)
-        return r.status_code == 200
+        if r.status_code != 200:
+            return False
+        try:
+            d = r.json()
+        except Exception:
+            return True          # 兼容非 JSON 200 响应
+        return isinstance(d, dict) and d.get("code", 200) == 200
     except Exception:
         return False

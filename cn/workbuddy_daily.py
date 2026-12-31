@@ -4368,16 +4368,13 @@ def run_account(idx, acc):
         except Exception as _ae:
             log("   ⚠️ 活动体检失败: %s" % str(_ae)[:100])
     if AUDIT_ONLY:
-        # 只体检不执行任何任务/埋点；补一份积分与等级让报告更完整
+        # 只体检不执行任何任务/埋点；复用上方已查到的积分与等级，避免重复请求
         try:
-            _q = {}
-            queryCredits(s, _q)
-            summary["credits"] = _clean_num(_q.get("total_remain", ""))
-            summary["credits_before"] = _q.get("total_remain")
-            summary["credits_after"] = _q.get("total_remain")
-            _p = (_json_or_empty(s.get(BASE + "/v2/activity/growth/profile",
-                                        timeout=25, verify=False)).get("data") or {})
-            summary["level"] = _p.get("level", "?")
+            _remain = credit_meta.get("total_remain")
+            summary["credits"] = _clean_num(_remain if _remain is not None else "")
+            summary["credits_before"] = _remain
+            summary["credits_after"] = _remain
+            summary["level"] = prof.get("level", "?")
             summary["energy"] = energy
             summary["checked_in"] = True
             # 体检模式不执行任务：完成度直接取自体检结果，避免报告出现「0/0 全部完成」

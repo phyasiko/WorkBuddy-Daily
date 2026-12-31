@@ -31,16 +31,30 @@ EP_CHECKIN = "/v2/billing/meter/daily-checkin"
 EP_RESOURCE = "/v2/billing/meter/get-user-resource"
 APP_VERSION = "5.12.5"
 TIMEOUT = 30
+POST_RETRIES = 3
+POST_RETRY_GAP = 1.0
 POOL_FILE = os.path.join(ROOT_DIR, "wb_intl_tokens.json")
+_SESSION = requests.Session()   # 复用 TCP/TLS 连接，避免每个账号每轮重复握手
 
 
 def _post(url, body, headers):
+    """单次 POST：复用连接，仅对网络异常 / 429 / 5xx 做有界指数退避重试。"""
     if not url.startswith("http"):
         url = BASE + url
-    try:
-        r = requests.post(url, json=body, headers=headers, timeout=TIMEOUT)
-    except Exception as e:
-        return None, 0, "网络异常:%s" % type(e).__name__
+    last_net_err = None
+    r = None
+    for attempt in range(1, POST_RETRIES + 1):
+        try:
+            r = _SESSION.post(url, json=body, headers=headers, timeout=TIMEOUT)
+            last_net_err = None
+            if r.status_code not in (429, 500, 502, 503, 504) or attempt == POST_RETRIES:
+                break
+        except Exception as e:
+            last_net_err = "网络异常:%s" % type(e).__name__
+        if attempt < POST_RETRIES:
+            time.sleep(POST_RETRY_GAP * (2 ** (attempt - 1)))
+    if last_net_err:
+        return None, 0, last_net_err
     try:
         env = r.json()
     except Exception:
