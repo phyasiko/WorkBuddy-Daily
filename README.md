@@ -44,6 +44,16 @@ python intl/workbuddy_global_login.py --provider github   # 国际版 GitHub →
 
 本地命令行：`python cn/workbuddy_daily.py [--query | --refresh | --audit | --tasks checkin,travel]`。
 
+### 4. iOS 快捷指令一键触发
+
+导入 [`WorkBuddy·签到.shortcut`](scripts/WorkBuddy·签到.shortcut)（AEA1 已签名，iOS 15+ 可直接导入）：
+
+1. 在 iPhone「文件」中下载并点击 `.shortcut`，选择「添加快捷指令」
+2. 导入时填写你自己的 GitHub PAT（Fine-grained token，仅授权本仓库 `Actions: Read and write`；若提示 ref 无权限再补勾选 `Contents: Read`。Classic token 需 `repo` 或 `workflow` 权限）
+3. 之后点一下快捷指令即触发 `workflow_dispatch`（`audit_only=false`），一次 POST 立即返回，约 1 分钟后看 Bark 通知
+
+快捷指令只发送一个请求到 `POST /repos/phyasiko/WorkBuddy-Daily/actions/workflows/461994642/dispatches`，PAT 仅保存在本机快捷指令里，不进仓库、日志或 Summary；需要只读体检请到 Actions 页面选 `audit_only=true`。修改 PAT 可编辑快捷指令第 2 个「文本」动作；重新生成未签名文件：`python3 scripts/make_shortcut.py <输出目录>`，再经签名服务转为 AEA1。
+
 ## 约定
 
 - 所有敏感数据只进 Actions Secrets，不提交明文、日志或 Cookie 文件。
@@ -56,6 +66,7 @@ python intl/workbuddy_global_login.py --provider github   # 国际版 GitHub →
 | :--- | :--- |
 | `cn/` | 国内版主脚本、登录工具与测试 |
 | `intl/` | 国际版签到脚本、Google/GitHub 登录工具与测试 |
+| `scripts/` | iOS 快捷指令生成脚本与已签名 `.shortcut` 文件 |
 | `wb_common.py` | 公共模块：加密令牌池、脱敏、Bark 推送 |
 | `.github/workflows/workbuddy.yml` | 定时/手动工作流与加密状态回写 |
 | `wb_refresh_tokens.json.enc` / `wb_intl_tokens.json.enc` | 国内 / 国际版令牌池密文（明文不落仓库） |
