@@ -1,13 +1,22 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""生成合并版 iOS 快捷指令（未签名 binary plist）：WorkBuddy 菜单。
+"""生成二合一 iOS 快捷指令（未签名 binary plist）：WorkBuddy 菜单。
 
 运行后「从菜单中选取」：
-  - 查看积分：POST 触发独立只读余额工作流 → 轮询其运行记录 → 读取对应
-    check run 的 output.summary 弹窗显示；不写仓库文件、不推 Bark。
+  - 查看积分：POST 触发独立只读余额工作流 → 2 秒间隔轮询，命中新 completed run
+    立即读回 check-run output.summary 弹窗；不写仓库文件、不推 Bark。
   - 请求签到：POST 触发主签到工作流（国内 → 国际）→ 弹窗提示已触发。
 
-PAT 只保存在手机本机，仅需 Fine-grained「Actions: Read and write」。
+控制流编码依据（实证规范，非猜测）：
+  - WFCondition 必须是整数码：4=is、5=is not；字符串名会导入后运行时退化。
+  - If 的 WFInput 是唯一使用 {"Type":"Variable","Variable":<attachment>}
+    包装形式的参数（对照 Apple 真机样本 digital-break-app / frontboat shortcutkit §3-4）。
+  - Repeat.count: mode 0 带 WFRepeatCount，mode 2 结束；所有块共享 GroupingIdentifier。
+  - getvalueforkey / setvariable 的 WFInput 是 WFVariablePickerParameter，用裸 attachment。
+  - 用 runs?status=completed 过滤，把「新 run 完成」判定压缩成单个 If（is not 基线）。
+
+  --test 可生成一份纯本地控制流自检版（3 秒结束，不联网），用于真机验证上述编码。
+
 生成后需签名才能导入 iOS 15+（文件头必须是 AEA1）：
     curl --fail --form 'file=@xxx.shortcut' --output out.shortcut \\
          https://sign.shortcuty.app/api/v1/sign
@@ -22,13 +31,14 @@ DISPATCH_BASE = API_BASE + "/actions/workflows/"
 JOBS_URL = API_BASE + "/actions/runs/"
 CHECK_RUN_URL = API_BASE + "/check-runs/"
 USER_AGENT = "Shortcut-WorkBuddy-Daily"
-POLL_INTERVAL = 3         # 每轮等待秒数
-POLL_MAX = 15             # 最多轮询 15 轮（45 秒上限）
-PAT_ACTION_INDEX = 1      # WFWorkflowActions 里 PAT「文本」动作的下标
-OLD_RUN_VAR = "WorkBuddyOldRun"     # 触发前最新一次余额查询的 run id（跨 Repeat 基线）
+POLL_LEAD = 4              # 首次轮询前先等 4 秒（避开 10–12 秒耗时前无意义的空轮询）
+POLL_INTERVAL = 2          # 每轮等待秒数
+POLL_MAX = 18              # 4 + 18×2 = 40 秒上限；命中序列 6/8/10/12/14… 贴合实测
+PAT_ACTION_INDEX = 1       # WFWorkflowActions 里 PAT「文本」动作的下标
 CHECKIN_WORKFLOW = "461994642"
-BALANCE_WORKFLOW = "476706560"   # 线上 API 确认的 balance workflow 数字 ID，与主签到 461994642 一致
-RUNS_URL = API_BASE + "/actions/workflows/" + BALANCE_WORKFLOW + "/runs?per_page=1"
+BALANCE_WORKFLOW = "476706560"   # 线上 API 确认的 balance workflow 数字 ID
+RUNS_URL = API_BASE + "/actions/workflows/" + BALANCE_WORKFLOW + "/runs?per_page=1&status=completed"
+OLD_RUN_VAR = "WorkBuddyOldRun"
 MENU_ITEMS = ["查看积分", "请求签到"]
 
 
@@ -57,8 +67,8 @@ def att_output(uuid_, name):
 
 
 def att_named(name):
-    """命名变量附件：作用域覆盖整个快捷指令，不受 Choose from Menu 分支边界影响。"""
-    return {"Type": "Variable", "VariableName": name, "Aggrandizements": []}
+    return {"Type": "Variable", "VariableName": name,
+            "WFSerializationType": "WFTextTokenAttachment"}
 
 
 def text_with(s, att):
@@ -114,7 +124,7 @@ def post_dispatch(workflow, inputs, out_name):
 
 
 def get_json(url, u_out, out_name):
-    """GET JSON；url 可为静态字符串或带 U+FFFC 命名变量的 WFTextTokenString。"""
+    """GET JSON；url 可为静态字符串或带 U+FFFC 魔法变量的 WFTextTokenString。"""
     return action("is.workflow.actions.downloadurl", {
         "WFURL": url,
         "WFHTTPMethod": "GET",
@@ -124,41 +134,62 @@ def get_json(url, u_out, out_name):
     })
 
 
-def kv(key_path, u_out=None, out_name=None):
-    """从上游 JSON 输出按点号路径取值，如 workflow_runs.0.id。"""
-    params = {"WFGetDictionaryValueType": "Value", "WFDictionaryKey": key_path}
-    if u_out:
-        params["UUID"] = u_out
-        params["CustomOutputName"] = out_name
-    return action("is.workflow.actions.getvalueforkey", params)
+def kv(key_path, u_self, out_name, u_in, in_name):
+    """按 Apple 官方点号路径取 JSON 字段；WFInput 用裸 attachment 显式绑定上游。"""
+    return action("is.workflow.actions.getvalueforkey", {
+        "WFGetDictionaryValueType": "Value",
+        "WFDictionaryKey": key_path,
+        "WFInput": {"Value": att_output(u_in, in_name),
+                    "WFSerializationType": "WFTextTokenAttachment"},
+        "UUID": u_self,
+        "CustomOutputName": out_name,
+    })
 
 
-def set_var(name):
-    return action("is.workflow.actions.setvariable", {"WFVariableName": name})
+def set_var(name, u_in, in_name):
+    """命名变量；WFInput 是 WFVariablePickerParameter，用裸 attachment。"""
+    return action("is.workflow.actions.setvariable", {
+        "WFVariableName": name,
+        "WFInput": {"Value": att_output(u_in, in_name),
+                    "WFSerializationType": "WFTextTokenAttachment"},
+    })
 
 
-def cond_start(gid, condition, u_in, in_name, compare=None):
+def cond_start(gid, u_in, in_name, code, compare=None):
+    """Apple 真机规范：整数 WFCondition + Type=Variable 包装的 WFInput。"""
     params = {
         "GroupingIdentifier": gid,
         "WFControlFlowMode": 0,
-        "WFCondition": condition,
-        "WFInput": {"Value": att_output(u_in, in_name),
-                    "WFSerializationType": "WFTextTokenAttachment"},
+        "WFCondition": code,                 # 4=is, 5=is not
+        "WFInput": {"Type": "Variable",
+                    "Variable": {**att_output(u_in, in_name),
+                                 "WFSerializationType": "WFTextTokenAttachment"}},
     }
     if compare is not None:
         params["WFConditionalActionString"] = compare
     return action("is.workflow.actions.conditional", params)
 
 
-def cond_mid(gid):
+def cond_end(gid):
     return action("is.workflow.actions.conditional", {
-        "GroupingIdentifier": gid, "WFControlFlowMode": 1,
+        "GroupingIdentifier": gid,
+        "WFControlFlowMode": 2,
     })
 
 
-def cond_end(gid):
-    return action("is.workflow.actions.conditional", {
-        "GroupingIdentifier": gid, "WFControlFlowMode": 2,
+def repeat_start(gid, count):
+    return action("is.workflow.actions.repeat.count", {
+        "GroupingIdentifier": gid,
+        "WFControlFlowMode": 0,
+        "WFRepeatCount": count,
+    })
+
+
+def repeat_end(gid):
+    return action("is.workflow.actions.repeat.count", {
+        "GroupingIdentifier": gid,
+        "WFControlFlowMode": 2,
+        "UUID": uid(),
     })
 
 
@@ -167,60 +198,43 @@ def show_result(text):
 
 
 def build_balance_branch(actions):
-    """「查看积分」分支：零仓库写入，经 check run output.summary 读回。
+    """「查看积分」分支：命中即停轮询 + 零仓库写入。"""
+    g_poll, g_new = uid(), uid()
+    u_base, u_baseid, u_runs, u_runid = (uid() for _ in range(4))
+    u_jobs, u_jobid, u_check, u_sum = (uid() for _ in range(4))
 
-    对抗要点：
-      - Exit Shortcut 会终止整个快捷指令，因此「读回摘要 + 弹窗」必须放在
-        轮询命中的 If 分支内、Exit Shortcut 之前，绝不能排在 Repeat 之后。
-      - run id / job id 只在命中分支内使用，直接引用魔法变量，不跨控制流块。
-      - 仅基线 run id 需要跨 Repeat 边界，用命名变量保存。
-    """
-    g_poll, g_done, g_new, g_any = uid(), uid(), uid(), uid()
-    u_base, u_runs, u_runid, u_status = uid(), uid(), uid(), uid()
-    u_jobs, u_jobid, u_check, u_sum = uid(), uid(), uid(), uid()
-
-    # 1. 记录触发前最新一次余额查询的 run id，作为「新 run 已产生」的基线。
-    actions.append(get_json(RUNS_URL, u_base, "基线运行"))
-    actions.append(kv("workflow_runs.0.id"))
-    actions.append(set_var(OLD_RUN_VAR))
-
-    # 2. 触发独立只读余额工作流。
+    # 1. 触发独立只读余额工作流，随后取「已完成」的最新 run 作为基线。
+    #    status=completed 保证新 run 完成前基线不变，命中判定只需一个条件。
     actions.append(post_dispatch(BALANCE_WORKFLOW, {}, "余额响应"))
+    actions.append(get_json(RUNS_URL, u_base, "基线运行"))
+    actions.append(kv("workflow_runs.0.id", u_baseid, "基线ID", u_base, "基线运行"))
+    actions.append(set_var(OLD_RUN_VAR, u_baseid, "基线ID"))
 
-    # 3. 每 3 秒轮询；命中新 run 且 completed 时，在分支内读回摘要并弹窗后退出。
-    actions.append(action("is.workflow.actions.repeat.count", {
-        "GroupingIdentifier": g_poll,
-        "WFControlFlowMode": 0,
-        "WFRepeatCount": POLL_MAX,
-    }))
+    # 2. 先等 4 秒再每 2 秒轮询；出现新的 completed run 立即读回摘要并弹窗退出。
+    #    命中序列 6/8/10/12/14… 秒，贴合线上实测 10–12 秒，空轮询次数最少。
+    actions.append(action("is.workflow.actions.delay", {"WFDelayTime": POLL_LEAD}))
+    actions.append(repeat_start(g_poll, POLL_MAX))
     actions.append(action("is.workflow.actions.delay", {"WFDelayTime": POLL_INTERVAL}))
     actions.append(get_json(RUNS_URL, u_runs, "运行记录"))
-    actions.append(kv("workflow_runs.0.id", u_runid, "运行ID"))
-    actions.append(kv("workflow_runs.0.status", u_status, "运行状态"))
-    actions.append(cond_start(g_done, "Equals", u_status, "运行状态", "completed"))
-    actions.append(cond_start(g_new, "Does Not Equal", u_runid, "运行ID",
-                              text_with("\ufffc", att_named(OLD_RUN_VAR))))
+    actions.append(kv("workflow_runs.0.id", u_runid, "运行ID", u_runs, "运行记录"))
+    # WFCondition 5 = is not；比较值用 token string 引用命名变量基线。
+    actions.append(cond_start(
+        g_new, u_runid, "运行ID", 5,
+        text_with("\ufffc", att_named(OLD_RUN_VAR))))
     actions.append(get_json(
         text_with(JOBS_URL + "\ufffc", att_output(u_runid, "运行ID")), u_jobs, "作业列表"))
-    actions.append(kv("jobs.0.id", u_jobid, "作业ID"))
+    actions.append(kv("jobs.0.id", u_jobid, "作业ID", u_jobs, "作业列表"))
     actions.append(get_json(
         text_with(CHECK_RUN_URL + "\ufffc", att_output(u_jobid, "作业ID")), u_check, "检查结果"))
-    actions.append(kv("output.summary", u_sum, "积分清单"))
-    actions.append(cond_start(g_any, "Has Any Value", u_sum, "积分清单"))
+    actions.append(kv("output.summary", u_sum, "积分清单", u_check, "检查结果"))
     actions.append(show_result(text_with("\ufffc", att_output(u_sum, "积分清单"))))
-    actions.append(cond_mid(g_any))
-    actions.append(show_result("⏳ 查询已完成，但积分摘要尚未生成，请稍后重试"))
-    actions.append(cond_end(g_any))
     actions.append(action("is.workflow.actions.exit", {}))
     actions.append(cond_end(g_new))
-    actions.append(cond_end(g_done))
-    actions.append(action("is.workflow.actions.repeat.count", {
-        "GroupingIdentifier": g_poll, "WFControlFlowMode": 2,
-    }))
+    actions.append(repeat_end(g_poll))
 
-    # 4. 轮询上限内未命中：明确提示排队/超时，避免静默无返回。
+    # 3. 轮询上限内未命中：明确提示排队/超时，避免静默无返回。
     actions.append(show_result(
-        "⏳ 积分查询仍在排队或超时（主签到运行中会排队），请稍后重试"))
+        "⏳ 积分查询仍在排队（主签到运行时需排队，通常 10–15 秒完成），请稍后重试"))
 
 
 def build_shortcut():
@@ -228,7 +242,7 @@ def build_shortcut():
     actions = [
         action("is.workflow.actions.comment", {
             "WFCommentActionText":
-                "WorkBuddy 菜单：查看积分（只读，不写仓库、不发 Bark）/ 请求签到（触发主工作流）"
+                "WorkBuddy 菜单：查看积分（只读，命中即停，不写仓库、不发 Bark）/ 请求签到（触发主工作流）"
         }),
         action("is.workflow.actions.gettext", {
             "WFTextActionText": "在这里填你的 GitHub PAT",
@@ -238,7 +252,7 @@ def build_shortcut():
         action("is.workflow.actions.choosefrommenu", {
             "GroupingIdentifier": g_menu,
             "WFControlFlowMode": 0,
-            "WFMenuPrompt": "WorkBuddy",
+            "WFMenuPrompt": "WorkBuddy · 选择操作",
             "WFMenuItems": MENU_ITEMS,
         }),
     ]
@@ -276,8 +290,11 @@ def build_shortcut():
             "Category": "Parameter",
             "DefaultValue": "",
             "ParameterKey": "WFTextActionText",
-            "Text": "填入你的 GitHub PAT（Fine-grained，本仓库 Actions: Read and write）",
+            "Text": "填入 GitHub PAT（仅存本机；Fine-grained，本仓库 Actions: Read and write）",
         }],
+        "WFQuickActionSurfaces": [],
+        "WFWorkflowHasShortcutInputVariables": False,
+        "WFWorkflowInputContentItemClasses": [],
         "WFWorkflowMinimumClientVersion": 900,
         "WFWorkflowMinimumClientVersionString": "900",
         "WFWorkflowName": "WorkBuddy",
@@ -286,12 +303,62 @@ def build_shortcut():
     }
 
 
+def build_control_flow_test():
+    """纯本地控制流自检版：复用正式版同款 If/Repeat/setvariable 编码，约 3 秒结束。"""
+    g_rep, g_if = uid(), uid()
+    u_a, u_val = uid(), uid()
+    actions = [
+        action("is.workflow.actions.comment", {
+            "WFCommentActionText": "WorkBuddy 控制流自检：验证 If(整数码+包装 WFInput)/Repeat/setvariable 是否生效"
+        }),
+        action("is.workflow.actions.gettext", {
+            "WFTextActionText": "A",
+            "UUID": u_a,
+            "CustomOutputName": "基准值",
+        }),
+        set_var("WorkBuddyTestBase", u_a, "基准值"),
+        repeat_start(g_rep, 3),
+        action("is.workflow.actions.delay", {"WFDelayTime": 1}),
+        action("is.workflow.actions.gettext", {
+            "WFTextActionText": "A",
+            "UUID": u_val,
+            "CustomOutputName": "当前值",
+        }),
+        cond_start(g_if, u_val, "当前值", 5,
+                   text_with("\ufffc", att_named("WorkBuddyTestBase"))),
+        show_result("❌ 控制流异常：If 条件未正确求值"),
+        action("is.workflow.actions.exit", {}),
+        cond_end(g_if),
+        repeat_end(g_rep),
+        show_result("✅ 控制流正常：If / Repeat / 命名变量均生效（约 3 秒结束）"),
+    ]
+    return {
+        "WFWorkflowActions": actions,
+        "WFWorkflowClientVersion": "2700.0.4",
+        "WFWorkflowHasOutputFallback": False,
+        "WFWorkflowIcon": {"WFWorkflowIconGlyphNumber": 59511,
+                           "WFWorkflowIconStartColor": 4282601983},
+        "WFWorkflowMinimumClientVersion": 900,
+        "WFWorkflowMinimumClientVersionString": "900",
+        "WFQuickActionSurfaces": [],
+        "WFWorkflowHasShortcutInputVariables": False,
+        "WFWorkflowImportQuestions": [],
+        "WFWorkflowInputContentItemClasses": [],
+        "WFWorkflowName": "WorkBuddy 控制流自检",
+        "WFWorkflowOutputContentItemClasses": [],
+        "WFWorkflowTypes": [],
+    }
+
+
 def main():
     outdir = sys.argv[1] if len(sys.argv) > 1 else "."
+    test = "--test" in sys.argv
     os.makedirs(outdir, exist_ok=True)
-    path = os.path.join(outdir, "WorkBuddy.shortcut")
+    path = os.path.join(outdir,
+                        "WorkBuddy-ControlFlow-Test.shortcut" if test else "WorkBuddy.shortcut")
     with open(path, "wb") as f:
-        f.write(plistlib.dumps(build_shortcut(), fmt=plistlib.FMT_BINARY))
+        f.write(plistlib.dumps(build_control_flow_test() if test else build_shortcut(),
+                               fmt=plistlib.FMT_BINARY))
     print("written:", path)
     return 0
 
