@@ -19,24 +19,26 @@ import uuid
 
 API_BASE = "https://api.github.com/repos/phyasiko/WorkBuddy-Daily"
 DISPATCH_BASE = API_BASE + "/actions/workflows/"
-RUNS_URL = API_BASE + "/actions/workflows/workbuddy-balance.yml/runs?per_page=1"
 JOBS_URL = API_BASE + "/actions/runs/"
 CHECK_RUN_URL = API_BASE + "/check-runs/"
 USER_AGENT = "Shortcut-WorkBuddy-Daily"
 POLL_INTERVAL = 3         # 每轮等待秒数
 POLL_MAX = 15             # 最多轮询 15 轮（45 秒上限）
 PAT_ACTION_INDEX = 1      # WFWorkflowActions 里 PAT「文本」动作的下标
-PAT_VAR_NAME = "WorkBuddyPAT"       # 命名变量：全快捷指令扁平可见
-OLD_RUN_VAR = "WorkBuddyOldRun"     # 触发前最新一次余额查询的 run id
-RUN_ID_VAR = "WorkBuddyRunId"       # 本次余额查询的 run id
-JOB_ID_VAR = "WorkBuddyJobId"       # 本次余额查询的 check run id
+OLD_RUN_VAR = "WorkBuddyOldRun"     # 触发前最新一次余额查询的 run id（跨 Repeat 基线）
 CHECKIN_WORKFLOW = "461994642"
-BALANCE_WORKFLOW = "workbuddy-balance.yml"
+BALANCE_WORKFLOW = "476706560"   # 线上 API 确认的 balance workflow 数字 ID，与主签到 461994642 一致
+RUNS_URL = API_BASE + "/actions/workflows/" + BALANCE_WORKFLOW + "/runs?per_page=1"
 MENU_ITEMS = ["查看积分", "请求签到"]
 
 
 def uid():
     return str(uuid.uuid4()).upper()
+
+
+# PAT 文本动作的 UUID：请求头里必须用 ActionOutput 魔法变量引用（旧版实测可用），
+# 在 WFHTTPHeaders 字典字段里用 Type=Variable 命名变量附件会导致 Authorization 为空。
+PAT_UUID = uid()
 
 
 def action(identifier, params):
@@ -87,10 +89,11 @@ def dict_field(pairs):
 
 def auth_headers():
     return dict_field([
-        ("Authorization", text_with("Bearer \ufffc", att_named(PAT_VAR_NAME))),
+        ("Authorization", text_with("Bearer \ufffc", att_output(PAT_UUID, "PAT"))),
         ("Accept", "application/vnd.github+json"),
+        ("Content-Type", "application/json"),
         ("X-GitHub-Api-Version", "2022-11-28"),
-        ("Cache-Control", "no-cache"),
+        ("Cache-Control", "no-cache, no-store"),
         ("User-Agent", USER_AGENT),
     ])
 
@@ -164,7 +167,14 @@ def show_result(text):
 
 
 def build_balance_branch(actions):
-    """「查看积分」分支：零仓库写入，经 check run output.summary 读回。"""
+    """「查看积分」分支：零仓库写入，经 check run output.summary 读回。
+
+    对抗要点：
+      - Exit Shortcut 会终止整个快捷指令，因此「读回摘要 + 弹窗」必须放在
+        轮询命中的 If 分支内、Exit Shortcut 之前，绝不能排在 Repeat 之后。
+      - run id / job id 只在命中分支内使用，直接引用魔法变量，不跨控制流块。
+      - 仅基线 run id 需要跨 Repeat 边界，用命名变量保存。
+    """
     g_poll, g_done, g_new, g_any = uid(), uid(), uid(), uid()
     u_base, u_runs, u_runid, u_status = uid(), uid(), uid(), uid()
     u_jobs, u_jobid, u_check, u_sum = uid(), uid(), uid(), uid()
@@ -177,7 +187,7 @@ def build_balance_branch(actions):
     # 2. 触发独立只读余额工作流。
     actions.append(post_dispatch(BALANCE_WORKFLOW, {}, "余额响应"))
 
-    # 3. 每 3 秒轮询，直到出现新 run 且状态为 completed。
+    # 3. 每 3 秒轮询；命中新 run 且 completed 时，在分支内读回摘要并弹窗后退出。
     actions.append(action("is.workflow.actions.repeat.count", {
         "GroupingIdentifier": g_poll,
         "WFControlFlowMode": 0,
@@ -186,11 +196,21 @@ def build_balance_branch(actions):
     actions.append(action("is.workflow.actions.delay", {"WFDelayTime": POLL_INTERVAL}))
     actions.append(get_json(RUNS_URL, u_runs, "运行记录"))
     actions.append(kv("workflow_runs.0.id", u_runid, "运行ID"))
-    actions.append(set_var(RUN_ID_VAR))
     actions.append(kv("workflow_runs.0.status", u_status, "运行状态"))
     actions.append(cond_start(g_done, "Equals", u_status, "运行状态", "completed"))
     actions.append(cond_start(g_new, "Does Not Equal", u_runid, "运行ID",
                               text_with("\ufffc", att_named(OLD_RUN_VAR))))
+    actions.append(get_json(
+        text_with(JOBS_URL + "\ufffc", att_output(u_runid, "运行ID")), u_jobs, "作业列表"))
+    actions.append(kv("jobs.0.id", u_jobid, "作业ID"))
+    actions.append(get_json(
+        text_with(CHECK_RUN_URL + "\ufffc", att_output(u_jobid, "作业ID")), u_check, "检查结果"))
+    actions.append(kv("output.summary", u_sum, "积分清单"))
+    actions.append(cond_start(g_any, "Has Any Value", u_sum, "积分清单"))
+    actions.append(show_result(text_with("\ufffc", att_output(u_sum, "积分清单"))))
+    actions.append(cond_mid(g_any))
+    actions.append(show_result("⏳ 查询已完成，但积分摘要尚未生成，请稍后重试"))
+    actions.append(cond_end(g_any))
     actions.append(action("is.workflow.actions.exit", {}))
     actions.append(cond_end(g_new))
     actions.append(cond_end(g_done))
@@ -198,19 +218,9 @@ def build_balance_branch(actions):
         "GroupingIdentifier": g_poll, "WFControlFlowMode": 2,
     }))
 
-    # 4. 由本次 run id 找 check run，读回 output.summary 并弹窗。
-    actions.append(get_json(
-        text_with(JOBS_URL + "\ufffc", att_named(RUN_ID_VAR)), u_jobs, "作业列表"))
-    actions.append(kv("jobs.0.id", u_jobid, "作业ID"))
-    actions.append(set_var(JOB_ID_VAR))
-    actions.append(get_json(
-        text_with(CHECK_RUN_URL + "\ufffc", att_named(JOB_ID_VAR)), u_check, "检查结果"))
-    actions.append(kv("output.summary", u_sum, "积分清单"))
-    actions.append(cond_start(g_any, "Has Any Value", u_sum, "积分清单"))
-    actions.append(show_result(text_with("\ufffc", att_output(u_sum, "积分清单"))))
-    actions.append(cond_mid(g_any))
-    actions.append(show_result("⏳ WorkBuddy 签到任务运行中或查询超时，请稍后重试"))
-    actions.append(cond_end(g_any))
+    # 4. 轮询上限内未命中：明确提示排队/超时，避免静默无返回。
+    actions.append(show_result(
+        "⏳ 积分查询仍在排队或超时（主签到运行中会排队），请稍后重试"))
 
 
 def build_shortcut():
@@ -222,11 +232,9 @@ def build_shortcut():
         }),
         action("is.workflow.actions.gettext", {
             "WFTextActionText": "在这里填你的 GitHub PAT",
-            "UUID": uid(),
+            "UUID": PAT_UUID,
             "CustomOutputName": "PAT",
         }),
-        # 命名变量在整个快捷指令内扁平可见，避免菜单分支内跨块引用 Magic Variable。
-        set_var(PAT_VAR_NAME),
         action("is.workflow.actions.choosefrommenu", {
             "GroupingIdentifier": g_menu,
             "WFControlFlowMode": 0,
