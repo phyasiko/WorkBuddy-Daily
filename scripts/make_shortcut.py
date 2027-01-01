@@ -3,11 +3,12 @@
 """生成二合一 iOS 快捷指令（未签名 binary plist）：WorkBuddy 菜单。
 
 运行后「从菜单中选取」：
-  - 查看积分：POST 触发独立只读余额工作流 → 前置 4 秒 + 2 秒间隔轮询，
-    status 变为 completed 时读回 check-run output.summary 弹窗；不写仓库文件、不推 Bark。
+  - 查看积分：POST 触发独立只读余额工作流 → 弹窗提示并附最新积分清单直达链接。
   - 请求签到：POST 触发主签到工作流（国内 → 国际）→ 弹窗提示已触发。
 
-控制流编码依据（真机实证 + 规范）：
+2027-01-01 收尾决策：移除手机端 If 轮询 / 动态 URL 拼接 / 多层点号路径取值，
+只保留与旧版签到快捷指令同构的 gettext + choosefrommenu + POST + showresult。
+以下为历史真机实证记录（供排查参考，当前主文件已不再使用这些控制流）：
   - WFCondition 必须是整数码：4=is、5=is not；字符串名会导入后运行时退化。
   - If 的 WFInput 是 {"Type":"Variable","Variable":{"Value":<attachment>,
     "WFSerializationType":"WFTextTokenAttachment"}}；缺 Variable.Value 层会在真机显示「未知变量」。
@@ -31,16 +32,11 @@ import uuid
 
 API_BASE = "https://api.github.com/repos/phyasiko/WorkBuddy-Daily"
 DISPATCH_BASE = API_BASE + "/actions/workflows/"
-JOBS_URL = API_BASE + "/actions/runs/"
-CHECK_RUN_URL = API_BASE + "/check-runs/"
+BALANCE_RUNS_PAGE = "https://github.com/phyasiko/WorkBuddy-Daily/actions/workflows/476706560"
 USER_AGENT = "Shortcut-WorkBuddy-Daily"
-POLL_LEAD = 4              # 首次轮询前先等 4 秒（避开 10–12 秒耗时前无意义的空轮询）
-POLL_INTERVAL = 2          # 每轮等待秒数
-POLL_MAX = 18              # 4 + 18×2 = 40 秒上限；命中序列 6/8/10/12/14… 贴合实测
 PAT_ACTION_INDEX = 1       # WFWorkflowActions 里 PAT「文本」动作的下标
 CHECKIN_WORKFLOW = "461994642"
 BALANCE_WORKFLOW = "476706560"   # 线上 API 确认的 balance workflow 数字 ID
-RUNS_URL = API_BASE + "/actions/workflows/" + BALANCE_WORKFLOW + "/runs?per_page=1"
 MENU_ITEMS = ["查看积分", "请求签到"]
 
 
@@ -186,41 +182,15 @@ def show_result(text):
 
 
 def build_balance_branch(actions):
-    """「查看积分」分支：status is "completed" 命中即停 + 零仓库写入。
+    """「查看积分」分支：只触发只读余额 workflow + 弹窗直达链接。
 
-    不做「当前 run id vs 基线变量」比较：WFConditionalActionString 只接受纯字符串，
-    真机已证变量形式会报「请为此操作中的每个参数选取值」。dispatch 后先等 4 秒，
-    此时新 run 必已创建（queued/in_progress），故 runs?per_page=1 首项即本次 run；
-    轮询到 status 变为 completed 时直接读回该 run 的 check-run summary。
+    与旧版签到快捷指令同构（POST dispatch + showresult），不含 If / Repeat /
+    动态 URL / JSON 点号路径取值，避免生成式 plist 在真机上的编码不确定性。
+    积分清单由 balance workflow 写入 check-run 摘要，约 10–15 秒更新。
     """
-    g_poll, g_done = uid(), uid()
-    u_runs, u_runid, u_status = (uid() for _ in range(3))
-    u_jobs, u_jobid, u_check, u_sum = (uid() for _ in range(4))
-
     actions.append(post_dispatch(BALANCE_WORKFLOW, {}, "余额响应"))
-    actions.append(action("is.workflow.actions.delay", {"WFDelayTime": POLL_LEAD}))
-    actions.append(repeat_start(g_poll, POLL_MAX))
-    actions.append(action("is.workflow.actions.delay", {"WFDelayTime": POLL_INTERVAL}))
-    actions.append(get_json(RUNS_URL, u_runs, "运行记录"))
-    actions.append(kv("workflow_runs.1.id", u_runid, "运行ID", u_runs, "运行记录"))
-    actions.append(kv("workflow_runs.1.status", u_status, "运行状态", u_runs, "运行记录"))
-    # WFCondition 4 = is；比较值用标准 WFTextTokenString 文本 token（无附件）。
-    # 真机实证：纯字符串 "A" 可显示，纯字符串 "completed" 导入后比较值芯片为空。
-    actions.append(cond_start(g_done, u_status, "运行状态", 4, text_token("completed")))
-    actions.append(get_json(
-        text_with(JOBS_URL + "\ufffc", att_output(u_runid, "运行ID")), u_jobs, "作业列表"))
-    actions.append(kv("jobs.1.id", u_jobid, "作业ID", u_jobs, "作业列表"))
-    actions.append(get_json(
-        text_with(CHECK_RUN_URL + "\ufffc", att_output(u_jobid, "作业ID")), u_check, "检查结果"))
-    actions.append(kv("output.summary", u_sum, "积分清单", u_check, "检查结果"))
-    actions.append(show_result(text_with("\ufffc", att_output(u_sum, "积分清单"))))
-    actions.append(action("is.workflow.actions.exit", {}))
-    actions.append(cond_end(g_done))
-    actions.append(repeat_end(g_poll))
-
-    # 轮询上限内未命中：明确提示排队/超时，避免静默无返回。
     actions.append(show_result(
-        "⏳ 积分查询仍在排队（主签到运行时需排队，通常 10–15 秒完成），请稍后重试"))
+        "✅ 已触发积分查询\n约 10–15 秒后点此链接查看最新清单：\n" + BALANCE_RUNS_PAGE))
 
 
 def build_shortcut():
