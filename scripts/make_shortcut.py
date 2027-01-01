@@ -11,9 +11,9 @@
   - WFCondition 必须是整数码：4=is、5=is not；字符串名会导入后运行时退化。
   - If 的 WFInput 是 {"Type":"Variable","Variable":{"Value":<attachment>,
     "WFSerializationType":"WFTextTokenAttachment"}}；缺 Variable.Value 层会在真机显示「未知变量」。
-  - WFConditionalActionString 只接受纯字符串字面量；用 WFTextTokenString 传变量会报
-    「请为此操作中的每个参数选取值」。因此轮询判定改为 status is "completed"，
-    彻底避免两个变量互相比较。
+  - WFConditionalActionString 不能传变量附件；真机实证变量字典会报「请为此操作中的每个参数选取值」，
+    纯字符串 "A" 可显示而纯字符串 "completed" 导入后为空，故长文本比较值用无附件 WFTextTokenString。
+    轮询判定为 status is "completed"，彻底避免两个变量互相比较。
   - Repeat.count: mode 0 带 WFRepeatCount，mode 2 结束；所有块共享 GroupingIdentifier。
   - getvalueforkey 的 WFInput 是 WFVariablePickerParameter，用裸 attachment。
   - 点号路径中的数组索引是 1-based（真机实证：第 0 项报错「第一项位于索引 1」），故用 .1. 取首项。
@@ -204,8 +204,9 @@ def build_balance_branch(actions):
     actions.append(get_json(RUNS_URL, u_runs, "运行记录"))
     actions.append(kv("workflow_runs.1.id", u_runid, "运行ID", u_runs, "运行记录"))
     actions.append(kv("workflow_runs.1.status", u_status, "运行状态", u_runs, "运行记录"))
-    # WFCondition 4 = is；比较值是纯字符串字面量（真机规范唯一确证形式）。
-    actions.append(cond_start(g_done, u_status, "运行状态", 4, "completed"))
+    # WFCondition 4 = is；比较值用标准 WFTextTokenString 文本 token（无附件）。
+    # 真机实证：纯字符串 "A" 可显示，纯字符串 "completed" 导入后比较值芯片为空。
+    actions.append(cond_start(g_done, u_status, "运行状态", 4, text_token("completed")))
     actions.append(get_json(
         text_with(JOBS_URL + "\ufffc", att_output(u_runid, "运行ID")), u_jobs, "作业列表"))
     actions.append(kv("jobs.1.id", u_jobid, "作业ID", u_jobs, "作业列表"))
