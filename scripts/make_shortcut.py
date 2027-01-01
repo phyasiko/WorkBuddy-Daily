@@ -3,8 +3,15 @@
 """生成二合一 iOS 快捷指令（未签名 binary plist）：WorkBuddy 菜单。
 
 运行后「从菜单中选取」：
-  - 查看积分：POST 触发独立只读余额工作流 → 弹窗提示并附最新积分清单直达链接。
+  - 查看积分：POST 触发独立只读余额工作流 → 等待 12 秒 → 用固定 URL 读取
+    check-run output.summary 直接弹窗显示积分清单；不写仓库文件、不推 Bark。
   - 请求签到：POST 触发主签到工作流（国内 → 国际）→ 弹窗提示已触发。
+
+关键实测（2027-01-01 22:36）：
+  GET /repos/phyasiko/WorkBuddy-Daily/commits/main/check-runs?per_page=100
+  是固定 URL，返回 main 最新提交的 check runs；当前仅 1 条 WorkBuddy Balance，
+  其 output.summary 即完整积分清单。因此无需动态拼 URL、无需 If 轮询、
+  无需 WFConditionalActionString 比较值。
 
 2027-01-01 收尾决策：移除手机端 If 轮询 / 动态 URL 拼接 / 多层点号路径取值，
 只保留与旧版签到快捷指令同构的 gettext + choosefrommenu + POST + showresult。
@@ -32,8 +39,9 @@ import uuid
 
 API_BASE = "https://api.github.com/repos/phyasiko/WorkBuddy-Daily"
 DISPATCH_BASE = API_BASE + "/actions/workflows/"
-BALANCE_RUNS_PAGE = "https://github.com/phyasiko/WorkBuddy-Daily/actions/workflows/476706560"
+CHECKS_URL = API_BASE + "/commits/main/check-runs?per_page=100"
 USER_AGENT = "Shortcut-WorkBuddy-Daily"
+BALANCE_WAIT = 12          # 线上 balance workflow 实测 10–12 秒完成
 PAT_ACTION_INDEX = 1       # WFWorkflowActions 里 PAT「文本」动作的下标
 CHECKIN_WORKFLOW = "461994642"
 BALANCE_WORKFLOW = "476706560"   # 线上 API 确认的 balance workflow 数字 ID
@@ -182,15 +190,19 @@ def show_result(text):
 
 
 def build_balance_branch(actions):
-    """「查看积分」分支：只触发只读余额 workflow + 弹窗直达链接。
+    """「查看积分」分支：dispatch → 等待 12 秒 → 固定 URL 读摘要 → 直接弹窗。
 
-    与旧版签到快捷指令同构（POST dispatch + showresult），不含 If / Repeat /
-    动态 URL / JSON 点号路径取值，避免生成式 plist 在真机上的编码不确定性。
-    积分清单由 balance workflow 写入 check-run 摘要，约 10–15 秒更新。
+    只用已真机验证的动作：POST dispatch、delay、GET 固定 URL、
+    单层 1-based 点号路径取值（check_runs.1 / output.summary）、showresult。
+    零 If / Repeat / 动态 URL 拼接 / 比较值。
     """
+    u_checks, u_first, u_sum = (uid() for _ in range(3))
     actions.append(post_dispatch(BALANCE_WORKFLOW, {}, "余额响应"))
-    actions.append(show_result(
-        "✅ 已触发积分查询\n约 10–15 秒后点此链接查看最新清单：\n" + BALANCE_RUNS_PAGE))
+    actions.append(action("is.workflow.actions.delay", {"WFDelayTime": BALANCE_WAIT}))
+    actions.append(get_json(CHECKS_URL, u_checks, "检查列表"))
+    actions.append(kv("check_runs.1", u_first, "首条检查", u_checks, "检查列表"))
+    actions.append(kv("output.summary", u_sum, "积分清单", u_first, "首条检查"))
+    actions.append(show_result(text_with("\ufffc", att_output(u_sum, "积分清单"))))
 
 
 def build_shortcut():
