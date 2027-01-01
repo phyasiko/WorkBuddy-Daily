@@ -9,8 +9,9 @@
 
 控制流编码依据（实证规范，非猜测）：
   - WFCondition 必须是整数码：4=is、5=is not；字符串名会导入后运行时退化。
-  - If 的 WFInput 是唯一使用 {"Type":"Variable","Variable":<attachment>}
-    包装形式的参数（对照 Apple 真机样本 digital-break-app / frontboat shortcutkit §3-4）。
+  - If 的 WFInput 是 {"Type":"Variable","Variable":{"Value":<attachment>,
+    "WFSerializationType":"WFTextTokenAttachment"}}；缺 Variable.Value 层会在真机显示「未知变量」。
+  - 命名变量附件只带 Type/VariableName/Aggrandizements，不带 WFSerializationType。
   - Repeat.count: mode 0 带 WFRepeatCount，mode 2 结束；所有块共享 GroupingIdentifier。
   - getvalueforkey / setvariable 的 WFInput 是 WFVariablePickerParameter，用裸 attachment。
   - 点号路径中的数组索引是 1-based（真机实证：第 0 项报错「第一项位于索引 1」），故用 .1. 取首项。
@@ -68,8 +69,7 @@ def att_output(uuid_, name):
 
 
 def att_named(name):
-    return {"Type": "Variable", "VariableName": name,
-            "WFSerializationType": "WFTextTokenAttachment"}
+    return {"Type": "Variable", "VariableName": name, "Aggrandizements": []}
 
 
 def text_with(s, att):
@@ -157,13 +157,13 @@ def set_var(name, u_in, in_name):
 
 
 def cond_start(gid, u_in, in_name, code, compare=None):
-    """Apple 真机规范：整数 WFCondition + Type=Variable 包装的 WFInput。"""
+    """Apple 真机规范：整数 WFCondition + Variable.Value 包装的 WFInput。"""
     params = {
         "GroupingIdentifier": gid,
         "WFControlFlowMode": 0,
         "WFCondition": code,                 # 4=is, 5=is not
         "WFInput": {"Type": "Variable",
-                    "Variable": {**att_output(u_in, in_name),
+                    "Variable": {"Value": att_output(u_in, in_name),
                                  "WFSerializationType": "WFTextTokenAttachment"}},
     }
     if compare is not None:
