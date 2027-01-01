@@ -3,19 +3,20 @@
 """生成二合一 iOS 快捷指令（未签名 binary plist）：WorkBuddy 菜单。
 
 运行后「从菜单中选取」：
-  - 查看积分：POST 触发独立只读余额工作流 → 2 秒间隔轮询，命中新 completed run
-    立即读回 check-run output.summary 弹窗；不写仓库文件、不推 Bark。
+  - 查看积分：POST 触发独立只读余额工作流 → 前置 4 秒 + 2 秒间隔轮询，
+    status 变为 completed 时读回 check-run output.summary 弹窗；不写仓库文件、不推 Bark。
   - 请求签到：POST 触发主签到工作流（国内 → 国际）→ 弹窗提示已触发。
 
-控制流编码依据（实证规范，非猜测）：
+控制流编码依据（真机实证 + 规范）：
   - WFCondition 必须是整数码：4=is、5=is not；字符串名会导入后运行时退化。
   - If 的 WFInput 是 {"Type":"Variable","Variable":{"Value":<attachment>,
     "WFSerializationType":"WFTextTokenAttachment"}}；缺 Variable.Value 层会在真机显示「未知变量」。
-  - 命名变量附件只带 Type/VariableName/Aggrandizements，不带 WFSerializationType。
+  - WFConditionalActionString 只接受纯字符串字面量；用 WFTextTokenString 传变量会报
+    「请为此操作中的每个参数选取值」。因此轮询判定改为 status is "completed"，
+    彻底避免两个变量互相比较。
   - Repeat.count: mode 0 带 WFRepeatCount，mode 2 结束；所有块共享 GroupingIdentifier。
-  - getvalueforkey / setvariable 的 WFInput 是 WFVariablePickerParameter，用裸 attachment。
+  - getvalueforkey 的 WFInput 是 WFVariablePickerParameter，用裸 attachment。
   - 点号路径中的数组索引是 1-based（真机实证：第 0 项报错「第一项位于索引 1」），故用 .1. 取首项。
-  - 用 runs?status=completed 过滤，把「新 run 完成」判定压缩成单个 If（is not 基线）。
 
   --test 可生成一份纯本地控制流自检版（3 秒结束，不联网），用于真机验证上述编码。
 
@@ -39,8 +40,7 @@ POLL_MAX = 18              # 4 + 18×2 = 40 秒上限；命中序列 6/8/10/12/1
 PAT_ACTION_INDEX = 1       # WFWorkflowActions 里 PAT「文本」动作的下标
 CHECKIN_WORKFLOW = "461994642"
 BALANCE_WORKFLOW = "476706560"   # 线上 API 确认的 balance workflow 数字 ID
-RUNS_URL = API_BASE + "/actions/workflows/" + BALANCE_WORKFLOW + "/runs?per_page=1&status=completed"
-OLD_RUN_VAR = "WorkBuddyOldRun"
+RUNS_URL = API_BASE + "/actions/workflows/" + BALANCE_WORKFLOW + "/runs?per_page=1"
 MENU_ITEMS = ["查看积分", "请求签到"]
 
 
@@ -66,10 +66,6 @@ def text_token(s, attachments=None):
 def att_output(uuid_, name):
     return {"Type": "ActionOutput", "OutputName": name, "OutputUUID": uuid_,
             "Aggrandizements": []}
-
-
-def att_named(name):
-    return {"Type": "Variable", "VariableName": name, "Aggrandizements": []}
 
 
 def text_with(s, att):
@@ -147,15 +143,6 @@ def kv(key_path, u_self, out_name, u_in, in_name):
     })
 
 
-def set_var(name, u_in, in_name):
-    """命名变量；WFInput 是 WFVariablePickerParameter，用裸 attachment。"""
-    return action("is.workflow.actions.setvariable", {
-        "WFVariableName": name,
-        "WFInput": {"Value": att_output(u_in, in_name),
-                    "WFSerializationType": "WFTextTokenAttachment"},
-    })
-
-
 def cond_start(gid, u_in, in_name, code, compare=None):
     """Apple 真机规范：整数 WFCondition + Variable.Value 包装的 WFInput。"""
     params = {
@@ -199,29 +186,26 @@ def show_result(text):
 
 
 def build_balance_branch(actions):
-    """「查看积分」分支：命中即停轮询 + 零仓库写入。"""
-    g_poll, g_new = uid(), uid()
-    u_base, u_baseid, u_runs, u_runid = (uid() for _ in range(4))
+    """「查看积分」分支：status is "completed" 命中即停 + 零仓库写入。
+
+    不做「当前 run id vs 基线变量」比较：WFConditionalActionString 只接受纯字符串，
+    真机已证变量形式会报「请为此操作中的每个参数选取值」。dispatch 后先等 4 秒，
+    此时新 run 必已创建（queued/in_progress），故 runs?per_page=1 首项即本次 run；
+    轮询到 status 变为 completed 时直接读回该 run 的 check-run summary。
+    """
+    g_poll, g_done = uid(), uid()
+    u_runs, u_runid, u_status = (uid() for _ in range(3))
     u_jobs, u_jobid, u_check, u_sum = (uid() for _ in range(4))
 
-    # 1. 触发独立只读余额工作流，随后取「已完成」的最新 run 作为基线。
-    #    status=completed 保证新 run 完成前基线不变，命中判定只需一个条件。
     actions.append(post_dispatch(BALANCE_WORKFLOW, {}, "余额响应"))
-    actions.append(get_json(RUNS_URL, u_base, "基线运行"))
-    actions.append(kv("workflow_runs.1.id", u_baseid, "基线ID", u_base, "基线运行"))
-    actions.append(set_var(OLD_RUN_VAR, u_baseid, "基线ID"))
-
-    # 2. 先等 4 秒再每 2 秒轮询；出现新的 completed run 立即读回摘要并弹窗退出。
-    #    命中序列 6/8/10/12/14… 秒，贴合线上实测 10–12 秒，空轮询次数最少。
     actions.append(action("is.workflow.actions.delay", {"WFDelayTime": POLL_LEAD}))
     actions.append(repeat_start(g_poll, POLL_MAX))
     actions.append(action("is.workflow.actions.delay", {"WFDelayTime": POLL_INTERVAL}))
     actions.append(get_json(RUNS_URL, u_runs, "运行记录"))
     actions.append(kv("workflow_runs.1.id", u_runid, "运行ID", u_runs, "运行记录"))
-    # WFCondition 5 = is not；比较值用 token string 引用命名变量基线。
-    actions.append(cond_start(
-        g_new, u_runid, "运行ID", 5,
-        text_with("\ufffc", att_named(OLD_RUN_VAR))))
+    actions.append(kv("workflow_runs.1.status", u_status, "运行状态", u_runs, "运行记录"))
+    # WFCondition 4 = is；比较值是纯字符串字面量（真机规范唯一确证形式）。
+    actions.append(cond_start(g_done, u_status, "运行状态", 4, "completed"))
     actions.append(get_json(
         text_with(JOBS_URL + "\ufffc", att_output(u_runid, "运行ID")), u_jobs, "作业列表"))
     actions.append(kv("jobs.1.id", u_jobid, "作业ID", u_jobs, "作业列表"))
@@ -230,10 +214,10 @@ def build_balance_branch(actions):
     actions.append(kv("output.summary", u_sum, "积分清单", u_check, "检查结果"))
     actions.append(show_result(text_with("\ufffc", att_output(u_sum, "积分清单"))))
     actions.append(action("is.workflow.actions.exit", {}))
-    actions.append(cond_end(g_new))
+    actions.append(cond_end(g_done))
     actions.append(repeat_end(g_poll))
 
-    # 3. 轮询上限内未命中：明确提示排队/超时，避免静默无返回。
+    # 轮询上限内未命中：明确提示排队/超时，避免静默无返回。
     actions.append(show_result(
         "⏳ 积分查询仍在排队（主签到运行时需排队，通常 10–15 秒完成），请稍后重试"))
 
@@ -305,19 +289,13 @@ def build_shortcut():
 
 
 def build_control_flow_test():
-    """纯本地控制流自检版：复用正式版同款 If/Repeat/setvariable 编码，约 3 秒结束。"""
+    """纯本地控制流自检版：复用正式版同款 If(整数码+Variable.Value+纯字符串比较)/Repeat，约 3 秒结束。"""
     g_rep, g_if = uid(), uid()
-    u_a, u_val = uid(), uid()
+    u_val = uid()
     actions = [
         action("is.workflow.actions.comment", {
-            "WFCommentActionText": "WorkBuddy 控制流自检：验证 If(整数码+包装 WFInput)/Repeat/setvariable 是否生效"
+            "WFCommentActionText": "WorkBuddy 控制流自检：验证 If(整数码+Variable.Value+纯字符串比较)/Repeat 是否生效"
         }),
-        action("is.workflow.actions.gettext", {
-            "WFTextActionText": "A",
-            "UUID": u_a,
-            "CustomOutputName": "基准值",
-        }),
-        set_var("WorkBuddyTestBase", u_a, "基准值"),
         repeat_start(g_rep, 3),
         action("is.workflow.actions.delay", {"WFDelayTime": 1}),
         action("is.workflow.actions.gettext", {
@@ -325,13 +303,12 @@ def build_control_flow_test():
             "UUID": u_val,
             "CustomOutputName": "当前值",
         }),
-        cond_start(g_if, u_val, "当前值", 5,
-                   text_with("\ufffc", att_named("WorkBuddyTestBase"))),
+        cond_start(g_if, u_val, "当前值", 4, "A"),
         show_result("❌ 控制流异常：If 条件未正确求值"),
         action("is.workflow.actions.exit", {}),
         cond_end(g_if),
         repeat_end(g_rep),
-        show_result("✅ 控制流正常：If / Repeat / 命名变量均生效（约 3 秒结束）"),
+        show_result("✅ 控制流正常：If / Repeat 均生效（约 3 秒结束）"),
     ]
     return {
         "WFWorkflowActions": actions,
