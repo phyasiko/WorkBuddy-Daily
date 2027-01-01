@@ -1,0 +1,101 @@
+name: 💰 WorkBuddy Balance
+
+# 独立只读积分查询：不签到、不领奖、不推 Bark，也不写任何仓库文件与提交历史。
+# 结果只写入本次运行的 check run output.summary，供 iOS 快捷指令读回弹窗。
+# 与主工作流共用 concurrency group，避免两条流水线同时解密/刷新同一份令牌池。
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  checks: write
+  contents: read
+
+concurrency:
+  group: workbuddy
+  cancel-in-progress: false
+
+jobs:
+  balance:
+    name: WorkBuddy Balance
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      TZ: Asia/Shanghai
+      PYTHONUNBUFFERED: "1"
+      WORKBUDDY_DESKTOP_VERSION_AUTO: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      # 只读解密令牌池到 runner 临时目录；绝不回写密文、不写心跳、不 push。
+      - name: Decrypt token store
+        env:
+          WORKBUDDY_STORE_KEY: ${{ secrets.WORKBUDDY_STORE_KEY }}
+        run: |
+          for NAME in wb_refresh_tokens wb_intl_tokens; do
+            rm -f "$NAME.json" "$NAME.json.tmp"
+            if [ -f "$NAME.json.enc" ] && [ -n "$WORKBUDDY_STORE_KEY" ]; then
+              if openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+                   -in "$NAME.json.enc" -out "$NAME.json.tmp" \
+                   -pass env:WORKBUDDY_STORE_KEY 2>/dev/null \
+                 && python3 -c 'import json,sys; isinstance(json.load(open(sys.argv[1])),dict)' "$NAME.json.tmp" 2>/dev/null; then
+                mv "$NAME.json.tmp" "$NAME.json"
+                chmod 600 "$NAME.json"
+                echo "🔓 已解密 $NAME.json"
+              else
+                rm -f "$NAME.json.tmp"
+                echo "::warning::$NAME 解密失败，将由 Secrets 重建"
+              fi
+            fi
+          done
+
+      - name: Query balances
+        env:
+          WORKBUDDY_REFRESH_TOKEN: ${{ secrets.WORKBUDDY_REFRESH_TOKEN }}
+          WORKBUDDY_REFRESH_TOKEN_1: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_1 }}
+          WORKBUDDY_REFRESH_TOKEN_2: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_2 }}
+          WORKBUDDY_REFRESH_TOKEN_3: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_3 }}
+          WORKBUDDY_REFRESH_TOKEN_4: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_4 }}
+          WORKBUDDY_REFRESH_TOKEN_5: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_5 }}
+          WORKBUDDY_REFRESH_TOKEN_6: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_6 }}
+          WORKBUDDY_REFRESH_TOKEN_7: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_7 }}
+          WORKBUDDY_REFRESH_TOKEN_8: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_8 }}
+          WORKBUDDY_REFRESH_TOKEN_9: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_9 }}
+          WORKBUDDY_REFRESH_TOKEN_10: ${{ secrets.WORKBUDDY_REFRESH_TOKEN_10 }}
+          WORKBUDDY_GLOBAL_TOKEN: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN }}
+          WORKBUDDY_GLOBAL_TOKEN_1: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_1 }}
+          WORKBUDDY_GLOBAL_TOKEN_2: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_2 }}
+          WORKBUDDY_GLOBAL_TOKEN_3: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_3 }}
+          WORKBUDDY_GLOBAL_TOKEN_4: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_4 }}
+          WORKBUDDY_GLOBAL_TOKEN_5: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_5 }}
+          WORKBUDDY_GLOBAL_TOKEN_6: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_6 }}
+          WORKBUDDY_GLOBAL_TOKEN_7: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_7 }}
+          WORKBUDDY_GLOBAL_TOKEN_8: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_8 }}
+          WORKBUDDY_GLOBAL_TOKEN_9: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_9 }}
+          WORKBUDDY_GLOBAL_TOKEN_10: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_10 }}
+        run: |
+          python3 -c 'import requests' 2>/dev/null || pip install -q requests
+          set -o pipefail
+          python3 -u scripts/write_balance.py | tee /tmp/wb_summary.txt
+
+      # 把积分清单只写入本次运行的 check run；失败时也给出明确提示，不落仓库文件。
+      - name: Publish balance to check run
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ ! -s /tmp/wb_summary.txt ]; then
+            echo "⚠️ WorkBuddy 积分查询失败，请查看 Actions 日志" > /tmp/wb_summary.txt
+          fi
+          python3 - <<'PY'
+          import json
+          summary = open('/tmp/wb_summary.txt', encoding='utf-8').read().strip()
+          data = {"output": {"title": "🌏 WorkBuddy 积分", "summary": summary}}
+          with open('/tmp/wb_check_patch.json', 'w', encoding='utf-8') as f:
+              json.dump(data, f, ensure_ascii=False)
+          PY
+          CID="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[0].check_run_url | split("/") | last')"
+          gh api -X PATCH --input /tmp/wb_check_patch.json "repos/$GITHUB_REPOSITORY/check-runs/$CID"
