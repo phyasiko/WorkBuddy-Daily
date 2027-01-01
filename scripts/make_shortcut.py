@@ -304,11 +304,11 @@ def build_control_flow_test():
             "CustomOutputName": "当前值",
         }),
         cond_start(g_if, u_val, "当前值", 4, "A"),
-        show_result("❌ 控制流异常：If 条件未正确求值"),
+        show_result("✅ 控制流正常：If / Repeat 均生效（约 3 秒结束）"),
         action("is.workflow.actions.exit", {}),
         cond_end(g_if),
         repeat_end(g_rep),
-        show_result("✅ 控制流正常：If / Repeat 均生效（约 3 秒结束）"),
+        show_result("❌ 控制流异常：If 条件未正确求值"),
     ]
     return {
         "WFWorkflowActions": actions,
