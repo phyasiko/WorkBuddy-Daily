@@ -13,6 +13,7 @@
     包装形式的参数（对照 Apple 真机样本 digital-break-app / frontboat shortcutkit §3-4）。
   - Repeat.count: mode 0 带 WFRepeatCount，mode 2 结束；所有块共享 GroupingIdentifier。
   - getvalueforkey / setvariable 的 WFInput 是 WFVariablePickerParameter，用裸 attachment。
+  - 点号路径中的数组索引是 1-based（真机实证：第 0 项报错「第一项位于索引 1」），故用 .1. 取首项。
   - 用 runs?status=completed 过滤，把「新 run 完成」判定压缩成单个 If（is not 基线）。
 
   --test 可生成一份纯本地控制流自检版（3 秒结束，不联网），用于真机验证上述编码。
@@ -207,7 +208,7 @@ def build_balance_branch(actions):
     #    status=completed 保证新 run 完成前基线不变，命中判定只需一个条件。
     actions.append(post_dispatch(BALANCE_WORKFLOW, {}, "余额响应"))
     actions.append(get_json(RUNS_URL, u_base, "基线运行"))
-    actions.append(kv("workflow_runs.0.id", u_baseid, "基线ID", u_base, "基线运行"))
+    actions.append(kv("workflow_runs.1.id", u_baseid, "基线ID", u_base, "基线运行"))
     actions.append(set_var(OLD_RUN_VAR, u_baseid, "基线ID"))
 
     # 2. 先等 4 秒再每 2 秒轮询；出现新的 completed run 立即读回摘要并弹窗退出。
@@ -216,14 +217,14 @@ def build_balance_branch(actions):
     actions.append(repeat_start(g_poll, POLL_MAX))
     actions.append(action("is.workflow.actions.delay", {"WFDelayTime": POLL_INTERVAL}))
     actions.append(get_json(RUNS_URL, u_runs, "运行记录"))
-    actions.append(kv("workflow_runs.0.id", u_runid, "运行ID", u_runs, "运行记录"))
+    actions.append(kv("workflow_runs.1.id", u_runid, "运行ID", u_runs, "运行记录"))
     # WFCondition 5 = is not；比较值用 token string 引用命名变量基线。
     actions.append(cond_start(
         g_new, u_runid, "运行ID", 5,
         text_with("\ufffc", att_named(OLD_RUN_VAR))))
     actions.append(get_json(
         text_with(JOBS_URL + "\ufffc", att_output(u_runid, "运行ID")), u_jobs, "作业列表"))
-    actions.append(kv("jobs.0.id", u_jobid, "作业ID", u_jobs, "作业列表"))
+    actions.append(kv("jobs.1.id", u_jobid, "作业ID", u_jobs, "作业列表"))
     actions.append(get_json(
         text_with(CHECK_RUN_URL + "\ufffc", att_output(u_jobid, "作业ID")), u_check, "检查结果"))
     actions.append(kv("output.summary", u_sum, "积分清单", u_check, "检查结果"))
