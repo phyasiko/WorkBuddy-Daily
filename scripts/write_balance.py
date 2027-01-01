@@ -81,9 +81,9 @@ def _fmt(v):
 def format_balance(cn_rows, intl_rows, updated_at=None):
     """生成可直接弹窗显示的纯文本清单；积分数字左对齐到同一列，无分隔线与时间戳。"""
     lines = ["🌏 WorkBuddy 积分"]
-    # 标签「国内 N：」「国际 N：」显示宽度一致，统一补 8 个空格让数字从同一列起。
+    # 标签「国内 N：」「国际 N：」显示宽度一致，统一补 4 个空格让数字从同一列起。
     for row in cn_rows + intl_rows:
-        lines.append("%s：        %s" % (row["label"], _fmt(row["credits"])))
+        lines.append("%s：    %s" % (row["label"], _fmt(row["credits"])))
     return "\n".join(lines)
 
 
