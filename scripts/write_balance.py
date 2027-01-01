@@ -79,10 +79,11 @@ def _fmt(v):
 
 
 def format_balance(cn_rows, intl_rows, updated_at):
-    """生成可直接弹窗显示的纯文本清单；时间戳精确到秒，便于区分新旧结果。"""
+    """生成可直接弹窗显示的纯文本清单；积分数字左对齐到同一列。"""
     lines = ["🌏 WorkBuddy 积分"]
+    # 标签「国内 N：」「国际 N：」显示宽度一致，统一补 8 个空格让数字从同一列起。
     for row in cn_rows + intl_rows:
-        lines.append("%s：%s" % (row["label"], _fmt(row["credits"])))
+        lines.append("%s：        %s" % (row["label"], _fmt(row["credits"])))
     lines.append("- - - - - - - - - - - - - - - - - - - - - - - - -")
     lines.append(updated_at[5:19] + " 更新")
     return "\n".join(lines)
