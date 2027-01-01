@@ -98,4 +98,5 @@ jobs:
               json.dump(data, f, ensure_ascii=False)
           PY
           CID="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[0].check_run_url | split("/") | last')"
-          gh api -X PATCH --input /tmp/wb_check_patch.json "repos/$GITHUB_REPOSITORY/check-runs/$CID"
+          # 丢弃 PATCH 响应（其中含 output.summary），避免积分数字回显到 Actions 日志。
+          gh api -X PATCH --input /tmp/wb_check_patch.json "repos/$GITHUB_REPOSITORY/check-runs/$CID" > /dev/null
