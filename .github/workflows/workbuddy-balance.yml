@@ -78,8 +78,8 @@ jobs:
           WORKBUDDY_GLOBAL_TOKEN_10: ${{ secrets.WORKBUDDY_GLOBAL_TOKEN_10 }}
         run: |
           python3 -c 'import requests' 2>/dev/null || pip install -q requests
-          set -o pipefail
-          python3 -u scripts/write_balance.py | tee /tmp/wb_summary.txt
+          # 积分只写入 runner 临时文件供 check-run 摘要使用，不回显到 Actions 日志。
+          python3 -u scripts/write_balance.py > /tmp/wb_summary.txt
 
       # 把积分清单只写入本次运行的 check run；失败时也给出明确提示，不落仓库文件。
       - name: Publish balance to check run
